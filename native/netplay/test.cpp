@@ -1,0 +1,383 @@
+// Netplay test without the game: two small frontends (an owner and a guest), each in its own process and each
+// loading the wrapper core, and this program in between playing our mod's part over a slow, delayed link.
+//   netplay-test run <wrapper dll> <real core dll> <rom> <system dir> [frames] [runner [guest's rom or zip]]
+// With "runner" the guest is not a second program but our mod's own runner (runner.h) inside this one, at the
+// core's real speed, as a guest's game runs inside VotV.
+// The owner plays 10,000 scripted frames, saves a state after every frame (as VEmu 1.x does for its rewind), loads a
+// saved state and resets on the way; the guest joins late, gets one
+// wrong line on purpose, and must end on the owner's frame with every state check equal but that one.
+#include "libretro.h"
+#include "netplay_api.h"
+#include "session.h"
+#include "runner.h"
+#include "rom.h"
+#include <chrono>
+#include <cstdarg>
+#include <cstdio>
+#include <fstream>
+#include <random>
+#include <string>
+
+namespace {
+using namespace netplay;
+using Clock = std::chrono::steady_clock;
+
+// ---------------------------------------------------------------- a child: a frontend around the wrapper
+struct Front {
+    static inline std::string system;
+    static inline bool owner = false;
+    static inline unsigned call = 0;
+    static inline std::mt19937 noise{7};
+    static bool Environment(unsigned command, void* data) {
+        switch (command) {
+        case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: return true;
+        case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
+        case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY: *static_cast<const char**>(data) = system.c_str(); return true;
+        case RETRO_ENVIRONMENT_GET_VARIABLE: static_cast<retro_variable*>(data)->value = nullptr; return false;
+        case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE: *static_cast<bool*>(data) = false; return true;
+        case RETRO_ENVIRONMENT_GET_CAN_DUPE: *static_cast<bool*>(data) = true; return true;
+        case RETRO_ENVIRONMENT_SET_VARIABLES: case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS:
+        case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO: case RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL: return true;
+        default: return false;
+        }
+    }
+    static void Video(const void*, unsigned, unsigned, size_t) {}
+    static inline size_t heard = 0; // sound frames in this retro_run call
+    static void Sample(int16_t, int16_t) { ++heard; }
+    static size_t Batch(const int16_t*, size_t frames) { heard += frames; return frames; }
+    static inline unsigned polls = 0; // a frontend may read its controllers here: every frame must poll, netplay or not
+    static void Poll() { ++polls; }
+    static int16_t Input(unsigned port, unsigned device, unsigned index, unsigned id) {
+        if (device != RETRO_DEVICE_JOYPAD || index != 0 || id >= 12) return 0;
+        if (!owner) return static_cast<int16_t>(noise() & 1); // a guest's own buttons must never reach its game
+        // The owner: start and confirm through the menus, then steer at random.
+        uint32_t bits = (port + 1) * 0x9e3779b9u ^ (call / 12 * 0x85ebca6bu);
+        bits ^= bits >> 16; bits *= 0x7feb352du; bits ^= bits >> 15;
+        if (call < 1500) return (id == RETRO_DEVICE_ID_JOYPAD_START || id == RETRO_DEVICE_ID_JOYPAD_B) && call % 100 < 8 && (bits & 1) ? 1 : 0;
+        return (bits >> id & 1) && id != RETRO_DEVICE_ID_JOYPAD_START && id != RETRO_DEVICE_ID_JOYPAD_SELECT ? 1 : 0;
+    }
+};
+template <class F> F Symbol(HMODULE dll, const char* name) {
+#pragma warning(suppress : 4191)
+    return reinterpret_cast<F>(GetProcAddress(dll, name));
+}
+int Child(int argc, wchar_t** argv) { // child <wrapper> <rom> <system dir> <owner|guest> <frames> [...ignored, e.g. a fake --pipe]
+    if (argc < 7) return 2;
+    Front::owner = std::wstring(argv[5]) == L"owner";
+    const unsigned frames = wcstoul(argv[6], nullptr, 10);
+    { char text[1024]; WideCharToMultiByte(CP_UTF8, 0, argv[4], -1, text, 1024, nullptr, nullptr); Front::system = text; }
+    HMODULE dll = LoadLibraryExW(argv[2], nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!dll) { std::printf("child: cannot load the wrapper (%lu)\n", GetLastError()); return 3; }
+    Symbol<void (*)(retro_environment_t)>(dll, "retro_set_environment")(Front::Environment);
+    Symbol<void (*)(retro_video_refresh_t)>(dll, "retro_set_video_refresh")(Front::Video);
+    Symbol<void (*)(retro_audio_sample_t)>(dll, "retro_set_audio_sample")(Front::Sample);
+    Symbol<void (*)(retro_audio_sample_batch_t)>(dll, "retro_set_audio_sample_batch")(Front::Batch);
+    Symbol<void (*)(retro_input_poll_t)>(dll, "retro_set_input_poll")(Front::Poll);
+    Symbol<void (*)(retro_input_state_t)>(dll, "retro_set_input_state")(Front::Input);
+    Symbol<void (*)()>(dll, "retro_init")();
+    std::ifstream file(argv[3], std::ios::binary);
+    std::vector<char> rom((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    char romPath[1024]; WideCharToMultiByte(CP_UTF8, 0, argv[3], -1, romPath, 1024, nullptr, nullptr);
+    const retro_game_info game{romPath, rom.data(), rom.size(), nullptr};
+    if (rom.empty() || !Symbol<bool (*)(const retro_game_info*)>(dll, "retro_load_game")(&game)) { std::printf("child: the ROM did not load\n"); return 4; }
+    const auto run = Symbol<void (*)()>(dll, "retro_run");
+    const auto size = Symbol<size_t (*)()>(dll, "retro_serialize_size");
+    const auto save = Symbol<bool (*)(void*, size_t)>(dll, "retro_serialize");
+    const auto load = Symbol<bool (*)(const void*, size_t)>(dll, "retro_unserialize");
+    const auto reset = Symbol<void (*)()>(dll, "retro_reset");
+    HANDLE stop = OpenEventW(SYNCHRONIZE, FALSE, L"Local\\votv_netplay_test_stop");
+    std::vector<uint8_t> kept, rewind;
+    std::mt19937 pace{Front::owner ? 1u : 2u};
+    unsigned uneven = 0;
+    for (Front::call = 0; Front::owner ? Front::call < frames : WaitForSingleObject(stop, 0) != WAIT_OBJECT_0; ++Front::call) {
+        if (Front::owner && Front::call == frames * 3 / 10) { kept.resize(size()); save(kept.data(), kept.size()); } // the player saves
+        if (Front::owner && Front::call == frames * 45 / 100) load(kept.data(), kept.size());                       // ... loads that save
+        if (Front::owner && Front::call == frames * 6 / 10) reset();                                                // ... and resets
+        if (!Front::owner && Front::call == 200) { reset(); load(kept.data(), 0); }                                 // a guest's own reset or load is refused
+        Front::heard = 0;
+        run();
+        if (Front::owner) { rewind.resize(size()); save(rewind.data(), rewind.size()); } // VEmu 1.x: a state after every frame, for its rewind
+        if (!Front::owner && (Front::heard < 400 || Front::heard > 700) && ++uneven <= 12) std::printf("child: call %u gave %zu sound frames\n", Front::call, Front::heard); // a guest: one frame of sound for every call
+        const unsigned roll = pace() % 1000;
+        if (roll < 2) Sleep(120);          // a hitch
+        else if (roll < 400) Sleep(1);     // an uneven pace
+    }
+    if (uneven) std::printf("child: %u calls with no or too much sound\n", uneven);
+    // The owner's first 300 frames run as a plain core, whose polls must be passed on (the real core itself skips
+    // some while a game boots: 232 of 300 measured). Without them the count stays 300 short.
+    const bool polled = Front::polls + 280 >= Front::call;
+    if (!polled) std::printf("child: only %u polls in %u calls\n", Front::polls, Front::call);
+    // The game itself gives a short frame now and then (seen: once, while it ran the wrong buttons): two are let through.
+    return uneven > 2 ? 5 : polled ? 0 : 6;
+}
+
+// ---------------------------------------------------------------- the parent: our mod's part, and a link
+struct Link { // ordered, about 150 KB/s, 20-40 ms late, and it refuses more than 5 KB waiting (as the real one must)
+    std::deque<std::pair<Clock::time_point, Bytes>> queue;
+    Clock::time_point free{}, last{};
+    std::mt19937 jitter{3};
+    size_t refused = 0, bytes = 0;
+    bool Send(const Bytes& message) {
+        const auto now = Clock::now();
+        const auto start = std::max(now, free);
+        const double waiting = std::chrono::duration<double>(start - now).count() * 150000;
+        if (waiting + message.size() > 5000) { ++refused; return false; }
+        free = start + std::chrono::microseconds(static_cast<long long>(message.size() / 150000.0 * 1e6));
+        last = std::max(last, free + std::chrono::milliseconds(20 + jitter() % 20));
+        queue.emplace_back(last, message); bytes += message.size();
+        return true;
+    }
+    template <class F> void Deliver(F&& to) {
+        while (!queue.empty() && queue.front().first <= Clock::now()) { to(queue.front().second); queue.pop_front(); }
+    }
+};
+HANDLE Spawn(const std::wstring& line, const wchar_t* blockEnv) {
+    SetEnvironmentVariableW(L"VOTV_NETPLAY_BLOCK", blockEnv); // null: the child finds the block from its command line
+    STARTUPINFOW start{sizeof(start)};
+    PROCESS_INFORMATION info{};
+    std::wstring text = line;
+    if (!CreateProcessW(nullptr, text.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &start, &info)) return nullptr;
+    CloseHandle(info.hThread);
+    return info.hProcess;
+}
+int failures = 0;
+void Verdict(bool pass, const char* format, ...) {
+    char text[512]; va_list args; va_start(args, format); std::vsnprintf(text, sizeof text, format, args); va_end(args);
+    std::printf("%s  %s\n", pass ? "PASS" : "FAIL", text);
+    failures += !pass;
+}
+int Run(int argc, wchar_t** argv) { // run <wrapper> <real core> <rom> <system dir> [frames]
+    if (argc < 6) { std::printf("usage: netplay-test run <wrapper dll> <real core dll> <rom> <system dir> [frames]\n"); return 2; }
+    const unsigned frames = argc > 6 ? wcstoul(argv[6], nullptr, 10) : 10000;
+    wchar_t self[1024]; GetModuleFileNameW(nullptr, self, 1024);
+    const DWORD pid = GetCurrentProcessId();
+    const std::wstring guestName = L"Local\\votv_netplay_test_" + std::to_wstring(pid) + L"_guest";
+    Block* ownerBlock = CreateBlock(BlockName(pid)); // the owner's child finds this one the way VEmu's child will
+    Block* guestBlock = CreateBlock(guestName);
+    if (!ownerBlock || !guestBlock) { std::printf("cannot create the shared blocks\n"); return 3; }
+    guestBlock->role.store(Guest); // the owner starts as a plain game; netplay is switched on while it runs
+    wcsncpy_s(ownerBlock->realCore, argv[3], _TRUNCATE); wcsncpy_s(guestBlock->realCore, argv[3], _TRUNCATE);
+    HANDLE stop = CreateEventW(nullptr, TRUE, FALSE, L"Local\\votv_netplay_test_stop");
+    const std::wstring base = L"\"" + std::wstring(self) + L"\" child \"" + argv[2] + L"\" \"" + argv[4] + L"\" \"" + argv[5] + L"\" ";
+    HANDLE ownerChild = Spawn(base + L"owner " + std::to_wstring(frames) + L" --pipe \\\\.\\pipe\\lcpp_" + std::to_wstring(pid) + L"_1", nullptr);
+    if (!ownerChild) { std::printf("cannot start the owner\n"); return 3; }
+    HANDLE guestChild = nullptr;
+    const bool inProcess = argc > 7 && std::wstring(argv[7]) == L"runner";
+    const std::wstring guestRom = argc > 8 ? argv[8] : argv[4];
+    Runner runner;
+    std::atomic<unsigned> pictures{0}, sounds{0}, uneven{0};
+    bool joined = false;
+
+    OwnerSide owner(ownerBlock);
+    GuestSide guest(guestBlock);
+    Link down, up; // owner to guest, guest to owner
+    const int64_t joinAt = frames * 16 / 100, spoilAt = frames * 25 / 100;
+    bool spoiled = false;
+    int spoilLeft = 30; // lines to spoil: half a second of wrong buttons, so the game surely takes another course
+    int comparedAtSpoil = 0, mismatchesBefore = 0;
+    int64_t worstLag = 0;
+    const auto began = Clock::now();
+    auto ownerGone = Clock::time_point::max();
+    for (;;) {
+        if (ownerBlock->role.load() == Off && ownerBlock->runs.load() >= 300) ownerBlock->role.store(Owner);
+        const int64_t at = ownerBlock->frame.load();
+        if (!joined && at >= joinAt) {
+            joined = true;
+            if (inProcess) {
+                Runner::Setup setup;
+                setup.wrapper = argv[2]; setup.block = guestName;
+                char text[1024]; WideCharToMultiByte(CP_UTF8, 0, argv[5], -1, text, 1024, nullptr, nullptr); setup.system = text;
+                setup.rom = [&](std::string& path, std::string& error) { path = "game.sfc"; return RomBytes(guestRom, error); };
+                setup.picture = [&](const uint8_t*) { ++pictures; };
+                setup.sound = [&](const int16_t*, size_t count, double) { ++sounds; if (count < 400 || count > 700) ++uneven; };
+                runner.Start(std::move(setup));
+            } else {
+                guestChild = Spawn(base + L"guest 0", guestName.c_str());
+                if (!guestChild) { std::printf("cannot start the guest\n"); return 3; }
+            }
+            owner.Join(1);
+        }
+        owner.Tick([&](int, const Bytes& message) { return down.Send(message); });
+        down.Deliver([&](Bytes& message) {
+            if (spoilLeft > 0 && at >= spoilAt && message[0] == 'L' && guestBlock->epoch.load() == ownerBlock->epoch.load()) {
+                if (!spoiled) { spoiled = true; comparedAtSpoil = guest.compared; mismatchesBefore = guest.mismatches; std::printf("wrong lines from frame %u on (game state %u)\n", wire::Get<uint32_t>(message, 5), guestBlock->epoch.load()); }
+                for (int i = 0; i < message[9] && spoilLeft > 0; ++i, --spoilLeft) { message[10 + i * 4] ^= 0xFF; message[11 + i * 4] ^= 0x0F; } // wrong buttons, on purpose
+            }
+            guest.Receive(message);
+        });
+        guest.Tick([&](const Bytes& message) { return up.Send(message); });
+        up.Deliver([&](Bytes& message) { owner.Receive(1, message); });
+        if (owner.Live(1) && guestBlock->epoch.load() == ownerBlock->epoch.load()) worstLag = std::max(worstLag, at - guestBlock->frame.load());
+        if (ownerGone == Clock::time_point::max() && WaitForSingleObject(ownerChild, 0) == WAIT_OBJECT_0) ownerGone = Clock::now();
+        if (ownerGone != Clock::time_point::max()) { // the owner finished: give the guest time to run what is left
+            if (guestBlock->frame.load() == ownerBlock->frame.load() && down.queue.empty()) break;
+            if (Clock::now() - ownerGone > std::chrono::seconds(20)) break;
+        }
+        if (Clock::now() - began > std::chrono::minutes(10)) break;
+        Sleep(1);
+    }
+    SetEvent(stop);
+    if (guestChild) WaitForSingleObject(guestChild, 5000);
+    DWORD ownerExit = 99, guestExit = 99;
+    GetExitCodeProcess(ownerChild, &ownerExit);
+    if (guestChild) GetExitCodeProcess(guestChild, &guestExit);
+    if (inProcess) {
+        const long long calls = guestBlock->runs.load();
+        const bool ran = runner.Now() == Runner::Running;
+        if (!ran) std::printf("runner: %s\n", runner.Error().c_str());
+        runner.Stop();
+        guestExit = !ran ? 4 : uneven.load() > 2 ? 5 : 0;
+        Verdict(ran && pictures.load() > 100 && std::llabs(static_cast<long long>(sounds.load()) - calls) <= 2,
+            "the runner inside this program showed pictures and gave one piece of sound a call (%u pictures, %u sounds, %lld calls)", pictures.load(), sounds.load(), calls);
+    }
+
+    const double seconds = std::chrono::duration<double>(Clock::now() - began).count();
+    std::printf("owner: %lld frames, epoch %u.  guest: frame %lld, epoch %u, %lld calls, %lld waited, %lld catch-up frames\n",
+        static_cast<long long>(ownerBlock->frame.load()), ownerBlock->epoch.load(), static_cast<long long>(guestBlock->frame.load()),
+        guestBlock->epoch.load(), static_cast<long long>(guestBlock->runs.load()), static_cast<long long>(guestBlock->stalls.load()),
+        static_cast<long long>(guestBlock->extra.load()));
+    std::printf("link: %.0f KB to the guest in %.0f s (%.1f KB/s), %zu sends refused and tried again; guest at most %lld frames behind while in step\n",
+        down.bytes / 1000.0, seconds, down.bytes / 1000.0 / seconds, down.refused, static_cast<long long>(worstLag));
+    for (const auto& [epoch, frame] : guest.differed) std::printf("differed: game state %u, frame %lld\n", epoch, static_cast<long long>(frame));
+    Verdict(ownerExit == 0 && guestExit == 0, "both programs ended normally, the guest with one frame of sound for every call (owner %lu, guest %lu)", ownerExit, guestExit);
+    Verdict(ownerBlock->frame.load() > frames - 500 && ownerBlock->frame.load() <= frames - 300, "netplay was switched on in the running game after about 300 frames (%lld netplay frames of %u)", static_cast<long long>(ownerBlock->frame.load()), frames);
+    Verdict(guestBlock->frame.load() == ownerBlock->frame.load(), "the guest ended on the owner's frame");
+    Verdict(ownerBlock->epoch.load() == 3 && guestBlock->epoch.load() == 3, "the guest followed the owner's loaded save and reset (three game states)");
+    Verdict(spoiled && guest.mismatches == mismatchesBefore + 1, "the wrong lines were noticed once, and nothing else differed (%d differences in all, %d before the wrong lines)", guest.mismatches, mismatchesBefore);
+    Verdict(guest.compared - comparedAtSpoil >= 20, "state checks compared equal after the repair (%d checks in all, %d after the wrong line)", guest.compared, guest.compared - comparedAtSpoil);
+    Verdict(!guest.failed, "the guest was never sent back to the video way");
+    std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
+    return failures ? 1 : 0;
+}
+}
+
+// probe <core> <rom> <system dir> <frame> <count>: does saving the state change the core? Runs 900 scripted frames,
+// saves `count` extra times before `frame`, and prints the state hash at frames 600, 660, 720, 780. Start the
+// variants in the same second: the core seeds its random generator from the clock at power-on.
+int Probe(int argc, wchar_t** argv) {
+    if (argc < 7) return 2;
+    Front::owner = true;
+    { char text[1024]; WideCharToMultiByte(CP_UTF8, 0, argv[4], -1, text, 1024, nullptr, nullptr); Front::system = text; }
+    HMODULE dll = LoadLibraryExW(argv[2], nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!dll) return 3;
+    Symbol<void (*)(retro_environment_t)>(dll, "retro_set_environment")(Front::Environment);
+    Symbol<void (*)(retro_video_refresh_t)>(dll, "retro_set_video_refresh")(Front::Video);
+    Symbol<void (*)(retro_audio_sample_t)>(dll, "retro_set_audio_sample")(Front::Sample);
+    Symbol<void (*)(retro_audio_sample_batch_t)>(dll, "retro_set_audio_sample_batch")(Front::Batch);
+    Symbol<void (*)(retro_input_poll_t)>(dll, "retro_set_input_poll")(Front::Poll);
+    Symbol<void (*)(retro_input_state_t)>(dll, "retro_set_input_state")(Front::Input);
+    Symbol<void (*)()>(dll, "retro_init")();
+    std::ifstream file(argv[3], std::ios::binary);
+    std::vector<char> rom((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    const retro_game_info game{"probe.sfc", rom.data(), rom.size(), nullptr};
+    if (rom.empty() || !Symbol<bool (*)(const retro_game_info*)>(dll, "retro_load_game")(&game)) return 4;
+    const auto run = Symbol<void (*)()>(dll, "retro_run");
+    const auto size = Symbol<size_t (*)()>(dll, "retro_serialize_size");
+    const auto save = Symbol<bool (*)(void*, size_t)>(dll, "retro_serialize");
+    const unsigned at = wcstoul(argv[5], nullptr, 10), count = wcstoul(argv[6], nullptr, 10);
+    std::vector<uint8_t> state(size());
+    std::string out = "extra saves " + std::to_string(count) + " before frame " + std::to_string(at) + ":";
+    for (Front::call = 0; Front::call < 900; ++Front::call) {
+        if (Front::call == at) for (unsigned i = 0; i < count; ++i) save(state.data(), state.size());
+        if (Front::call >= 600 && Front::call % 60 == 0) {
+            save(state.data(), state.size());
+            char text[32]; std::snprintf(text, sizeof text, " %016llx", static_cast<unsigned long long>(HashBytes(state.data(), state.size())));
+            out += text;
+        }
+        run();
+    }
+    std::printf("%s\n", out.c_str());
+    return 0;
+}
+
+// hold <game pid> <real core> [seconds]: lab tool, for a real game with VEmu before our mod has its netplay part.
+// Makes the shared block for that game, and once the wrapper runs there switches it to Owner (netplay on in the
+// running game), asks for a saved state, and switches back. Prints one line a second, with the frame counter of
+// VEmu's own picture block to show the picture keeps coming.
+int Hold(int argc, wchar_t** argv) {
+    if (argc < 4) return 2;
+    const DWORD pid = wcstoul(argv[2], nullptr, 10);
+    const int seconds = argc > 4 ? _wtoi(argv[4]) : 70;
+    Block* block = CreateBlock(BlockName(pid));
+    if (!block) { std::printf("cannot create the block\n"); return 3; }
+    wcsncpy_s(block->realCore, argv[3], _TRUNCATE);
+    block->role.store(Off);
+    HANDLE game = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    int alive = 0; // seconds the wrapper has been seen running
+    int64_t lastRuns = 0, lastFrame = 0; uint64_t lastPicture = 0;
+    for (int t = 0; t < seconds && !(game && WaitForSingleObject(game, 0) == WAIT_OBJECT_0); ++t) {
+        uint64_t picture = 0; unsigned w = 0, h = 0; int child = 0;
+        for (int n = 32; n >= 1 && !child; --n) { // VEmu's picture block of its newest child
+            const std::wstring name = L"Local\\lcpp_" + std::to_wstring(pid) + L"_" + std::to_wstring(n) + L"_video_meta";
+            if (HANDLE map = OpenFileMappingW(FILE_MAP_READ, FALSE, name.c_str())) {
+                if (const auto* meta = static_cast<const uint8_t*>(MapViewOfFile(map, FILE_MAP_READ, 0, 0, 16))) {
+                    std::memcpy(&picture, meta, 8); std::memcpy(&w, meta + 8, 4); std::memcpy(&h, meta + 12, 4);
+                    UnmapViewOfFile(meta); child = n;
+                }
+                CloseHandle(map);
+            }
+        }
+        const int64_t runs = block->runs.load(), frame = block->frame.load();
+        if (block->current.load() && runs != lastRuns) ++alive;
+        if (alive == 10) block->role.store(Owner);
+        if (alive == 25) block->stateAsk.store(1);
+        if (alive == 40) block->role.store(Off);
+        std::printf("t=%2d role=%d game#%u calls/s=%lld netplay frames/s=%lld frame=%lld lines=%lld epoch=%u states=%d size=%u | VEmu child %d: %ux%u, pictures/s=%llu\n",
+            t, block->role.load(), block->current.load(), static_cast<long long>(runs - lastRuns), static_cast<long long>(frame - lastFrame),
+            static_cast<long long>(frame), static_cast<long long>(block->head.load()), block->epoch.load(), block->stateDone.load(),
+            block->stateSize, child, w, h, static_cast<unsigned long long>(picture - lastPicture));
+        std::fflush(stdout);
+        lastRuns = runs; lastFrame = frame; lastPicture = picture;
+        Sleep(1000);
+    }
+    return 0;
+}
+
+// connect <true-netplay.dll>: the mod's DLL as Folder Sync loads it, without a game. Another version must leave the
+// table alone; the right one fills it, and an idle mod answers every call without a console, a guest or a crash.
+int Connect(int argc, wchar_t** argv) {
+    if (argc < 3) return 2;
+    const HMODULE dll = LoadLibraryExW(argv[2], nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    const auto connect = dll ? reinterpret_cast<netplay_api::Connect>(GetProcAddress(dll, "netplay_connect")) : nullptr;
+    if (!connect) { std::printf("FAIL  cannot load the DLL or find netplay_connect (%lu)\n", GetLastError()); return 1; }
+    static bool wanted = false; static int told = 0;
+    static const netplay_api::Host host{
+        [](const char* text) { std::printf("  log: %s\n", text); },
+        [](wchar_t* out, size_t count) -> size_t { const wchar_t dir[] = L"C:\\nowhere\\VEmu"; if (count < std::size(dir)) return 0; wmemcpy(out, dir, std::size(dir)); return std::size(dir) - 1; },
+        [](const wchar_t*, char*) { return false; },
+        [] { return wanted; },
+        [](const char*) { ++told; },
+        [](int, const uint8_t*, int, int) {},
+        [] { return 0; },
+        [](const int16_t*, size_t, double) {},
+        [] {},
+        [](int* waiting, int* gaps) { *waiting = *gaps = 0; },
+        [](int, const uint8_t*, size_t) { return false; },
+        [](const uint8_t*, size_t) { return false; },
+    };
+    int failed = 0;
+    const auto check = [&](bool pass, const char* what) { std::printf("%s  %s\n", pass ? "PASS" : "FAIL", what); failed += !pass; };
+    netplay_api::Mod mod{};
+    check(connect(netplay_api::Version + 1, &host, &mod) == netplay_api::Version && !mod.tick, "another version is refused and the table left empty");
+    check(connect(netplay_api::Version, &host, &mod) == netplay_api::Version && mod.tick && mod.line && mod.console, "the right version fills the table");
+    if (!mod.tick) return 1;
+    netplay_api::Offer offer{};
+    char line[64] = "x";
+    mod.tick(); mod.console("", ""); mod.reset(); mod.guest(1, true); mod.guest(9, true); mod.fromGuest(7, nullptr, 0); mod.fromOwner(nullptr, 0); mod.play(-1, nullptr); mod.tick();
+    check(!mod.mine(&offer) && !mod.live() && !mod.showing() && !mod.busy(), "idle: no offer, nothing running");
+    check(mod.line(true, line, sizeof line) == 0 && line[0] == 0, "idle: no status line for the owner");
+    wanted = true; mod.console("C:\\nowhere\\game.sfc", "C:\\nowhere\\VEmu\\cores\\other_libretro.dll"); mod.tick();
+    check(mod.line(true, line, 8) == 7 && line[7] == 0, "a status line is cut to the caller's room");
+    check(!mod.mine(&offer) && told == 0, "a game on another core is neither offered nor loaded again");
+    return failed != 0;
+}
+
+int wmain(int argc, wchar_t** argv) {
+    if (argc > 1 && std::wstring(argv[1]) == L"connect") return Connect(argc, argv);
+    if (argc > 1 && std::wstring(argv[1]) == L"hold") return Hold(argc, argv);
+    if (argc > 1 && std::wstring(argv[1]) == L"probe") return Probe(argc, argv);
+    if (argc > 1 && std::wstring(argv[1]) == L"child") return Child(argc, argv);
+    if (argc > 1 && std::wstring(argv[1]) == L"run") return Run(argc, argv);
+    std::printf("usage: netplay-test run <wrapper dll> <real core dll> <rom> <system dir> [frames]\n");
+    return 2;
+}

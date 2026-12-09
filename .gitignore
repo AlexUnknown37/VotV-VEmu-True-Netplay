@@ -1,0 +1,22 @@
+# build output and local checkouts
+build/
+work/
+dist/
+
+# binaries, game and emulator files: never in this repository
+*.dll
+*.exe
+*.pdb
+*.map
+*.lib
+*.obj
+*.zip
+*.sfc
+*.smc
+*.srm
+*.state
+*.bin
+*.rom
+*.sav
+*.log
+__pycache__/

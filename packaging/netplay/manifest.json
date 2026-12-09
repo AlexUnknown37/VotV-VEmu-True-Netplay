@@ -1,0 +1,10 @@
+{
+  "name": "VotVTrueNetplay",
+  "version_number": "0.1.0",
+  "website_url": "",
+  "description": "Test build, add-on for VotV Folder Sync: with VEmu, a friend who has the same SNES game runs it on their own PC and only the buttons travel. Needs VotV Folder Sync 0.5.0 test 2.",
+  "dependencies": [
+    "Thunderstore-unreal_shimloader-1.1.7",
+    "Pelmentor-Multivoid-0.9.292"
+  ]
+}
