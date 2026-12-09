@@ -77,4 +77,15 @@ inline uint64_t HashBytes(const uint8_t* data, size_t size) { // FNV-1a over 8-b
     for (; i < size; ++i) hash = (hash ^ data[i]) * 1099511628211ull;
     return hash;
 }
+// What two PCs compare: the game's work RAM when the core shows it, else its whole saved state. Some cores save more
+// than the game: mGBA's sound timers come out different after a loaded state while the game is in step
+// ("netplay-test replay"). Work RAM only: cores keep its size right (achievement tools read it), while mGBA gives a
+// Game Boy game's video RAM the GBA's size, and reading that crashed. Save RAM stays out: not every core keeps it in
+// its state, and the owner's comes from a save file the guest never reads.
+inline uint64_t GameHash(void* (*memory)(unsigned), size_t (*memorySize)(unsigned), const void* state, size_t stateSize) {
+    const auto* ram = static_cast<const uint8_t*>(memory(2 /* RETRO_MEMORY_SYSTEM_RAM */));
+    const size_t ramSize = ram ? memorySize(2) : 0;
+    if (ramSize) __try { return HashBytes(ram, ramSize); } __except (EXCEPTION_EXECUTE_HANDLER) {} // a wrong size: the state, not a crash
+    return HashBytes(static_cast<const uint8_t*>(state), stateSize);
+}
 }

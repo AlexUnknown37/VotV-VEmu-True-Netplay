@@ -1,4 +1,4 @@
-// The wrapper core: a libretro core that VEmu's emulator process loads in place of the real SNES core.
+// The wrapper core: a libretro core that VEmu's emulator process loads in place of the real core (bsnes, fceumm...).
 // It hands every call on to the real core, and for netplay decides when a frame runs and with which buttons
 // (see netplay_block.h). With no shared block, or role Off, it behaves exactly like the real core, and the mod can
 // switch a running game to Owner and back without a reload.
@@ -53,7 +53,7 @@ retro_input_state_t frontInput = nullptr;
 uint16_t pads[2]{};            // the buttons the real core sees this frame
 bool muteVideo = false;
 std::vector<int16_t> sound;    // netplay: the sound of the frame just run (stereo pairs)
-size_t soundFrames = 533;      // ... and how long a frame's sound is (32040 Hz / 60.1 fps)
+size_t soundFrames = 533;      // ... and how long a frame's sound is (the core's rate / fps; bsnes: 32040 Hz / 60.1)
 bool flowing = false;          // guest: lines are being run (not waiting for the queue to fill)
 std::vector<uint8_t> lastFrame; unsigned lastW = 0, lastH = 0; size_t lastPitch = 0; // shown again while waiting
 unsigned bytesPerPixel = 2;    // libretro's default format is 0RGB1555
@@ -113,9 +113,11 @@ bool Environment(unsigned command, void* data) {
         const auto format = *static_cast<const retro_pixel_format*>(data);
         bytesPerPixel = format == RETRO_PIXEL_FORMAT_XRGB8888 ? 4 : 2;
     }
-    // Every PC must run the core with the same options: in a netplay game, the core's own defaults.
-    // (This core build asks for none; kept for the day one does.)
-    if (role != Off) {
+    // Every PC must run the core with the same options, and a game that turns into a netplay game keeps the ones
+    // it was loaded with: with our mod there, always the core's own defaults.
+    // shortcut: a player's own core options are ignored while true netplay is installed; send the owner's along
+    // with the offer if players ask for them.
+    if (block) {
         if (command == RETRO_ENVIRONMENT_GET_VARIABLE) { if (data) static_cast<retro_variable*>(data)->value = nullptr; return false; }
         if (command == RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE) { if (data) *static_cast<bool*>(data) = false; return true; }
     }
@@ -153,7 +155,7 @@ int16_t Input(unsigned port, unsigned device, unsigned index, unsigned id) {
     if (role == Off) return frontInput ? frontInput(port, device, index, id) : 0;
     if ((device & RETRO_DEVICE_MASK) != RETRO_DEVICE_JOYPAD || index != 0 || port >= 2) return 0;
     if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return static_cast<int16_t>(pads[port]);
-    return id < 12 && (pads[port] >> id & 1) ? 1 : 0;
+    return id < 16 && (pads[port] >> id & 1) ? 1 : 0;
 }
 
 void NewEpoch() { if (role == Owner) block->epoch.fetch_add(1); } // what follows no longer continues the frames before
@@ -175,13 +177,13 @@ void Follow() { // start or end a netplay game when the mod changes the role
     if (role == Owner) block->epoch.fetch_add(1);
     else block->epoch.store(0); // a guest runs nothing before the owner's state is loaded (its epoch is never 0)
 }
-// A check is a hash of the first state saved before a frame, on both sides. Not at a frame where a state was just
+// A check is made where the first state is saved before a frame, on both sides (see GameHash). Not at a frame where a state was just
 // loaded or saved already: a second save at the same frame gives other bytes than the first (measured with
 // "netplay-test probe"; the frames after it are the same again).
 bool CheckDue(int64_t frame) { return frame % CheckEvery == 0 && frame != loadedAt && frame != savedAt; }
 void Record(int64_t frame, const void* state, size_t size) {
     const int64_t n = block->checked.load();
-    block->checks[n % CheckCount] = {frame, HashBytes(static_cast<const uint8_t*>(state), size), block->epoch.load(), 0};
+    block->checks[n % CheckCount] = {frame, GameHash(real.get_memory_data, real.get_memory_size, state, size), block->epoch.load(), 0};
     block->checked.store(n + 1);
 }
 void CheckNow() { // before the frame block->frame
@@ -264,6 +266,10 @@ RETRO_API bool retro_load_game(const retro_game_info* game) {
     if (!Load()) return false;
     role = Off;
     if (!real.load_game(game)) return false;
+    retro_system_av_info av{};
+    real.get_system_av_info(&av);
+    if (av.timing.fps > 20 && av.timing.fps < 120 && av.timing.sample_rate > 8000 && av.timing.sample_rate < 200000)
+        soundFrames = static_cast<size_t>(av.timing.sample_rate / av.timing.fps + 0.5);
     if (block) { myId = block->loads.fetch_add(1) + 1; block->current.store(myId); block->runs.store(0); }
     Follow(); // a guest's game is a guest from the start: its save file must never be read
     return true;
@@ -302,7 +308,7 @@ RETRO_API void retro_run() {
         const int64_t frame = block->frame.load();
         Line line{};
         for (unsigned port = 0; port < 2; ++port)
-            for (unsigned id = 0; id < 12 && frontInput; ++id)
+            for (unsigned id = 0; id < 16 && frontInput; ++id) // every digital button libretro has (L3/R3 too)
                 if (frontInput(port, RETRO_DEVICE_JOYPAD, 0, id)) line.pad[port] |= static_cast<uint16_t>(1u << id);
         line.epoch = static_cast<uint8_t>(block->epoch.load());
         pads[0] = line.pad[0]; pads[1] = line.pad[1];

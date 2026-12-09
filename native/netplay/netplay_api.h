@@ -7,11 +7,11 @@
 #include <cstdint>
 
 namespace netplay_api {
-constexpr int Version = 1;                         // both mods must be built for the same one
+constexpr int Version = 2;                         // both mods must be built for the same one
 constexpr wchar_t ModFile[] = L"true-netplay.dll"; // in <the netplay mod's folder>\netplay, beside the wrapper core
-// What a guest must have to run the owner's game itself: the game file and the core by SHA-256 (hex text), and the
-// file's size. An empty rom: no offer.
-struct Offer { char rom[65], core[65]; uint64_t size; };
+// What a guest must have to run the owner's game itself: the game file and the core by SHA-256 (hex text), the
+// game file's size, and the core's file name in VEmu's cores folder ("fceumm_libretro.dll"). An empty rom: no offer.
+struct Offer { char rom[65], core[65]; uint64_t size; char coreFile[65]; };
 
 struct Host { // Folder Sync's part. Any thread unless said; none of them throws.
     void (*log)(const char* text);

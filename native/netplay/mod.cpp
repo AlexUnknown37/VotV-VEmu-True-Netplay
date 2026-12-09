@@ -2,7 +2,8 @@
 // The owner's console runs our wrapper core inside VEmu (native/netplay/wrapper.cpp), which writes down each
 // frame's buttons. A guest's game runs in this process (native/netplay/runner.h) and is shown through the same TV
 // texture as the video way. session.h holds the rules; this file gives them Folder Sync's network and the game's files.
-// SNES only: the wrapper stands in for the one core named below.
+// Any core VEmu runs that saves states and draws without the graphics card: the wrapper is shipped once and copied
+// under each core's file name the first time that core is used (Unfit and WrapperFor below).
 //
 // This is the true netplay mod's own DLL (true-netplay.dll). It is not started by the mod loader: Folder Sync finds
 // it in this mod's folder, loads it and talks to it through netplay_api.h, which is all the two share.
@@ -20,6 +21,8 @@
 #include <chrono>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -32,11 +35,11 @@ namespace truenet {
 namespace fs = std::filesystem;
 using namespace ::netplay;
 using Clock = std::chrono::steady_clock;
-constexpr char coreName[] = "bsnes2014_balanced_libretro.dll";
+constexpr char coreName[] = "bsnes2014_balanced_libretro.dll"; // the name the wrapper is shipped under
 
 const netplay_api::Host* sync = nullptr; // Folder Sync's part, set once by netplay_connect
 struct Offer {
-    std::string rom, core; uint64_t size = 0;
+    std::string rom, core; uint64_t size = 0; std::string coreFile;
     bool operator==(const Offer&) const = default;
     explicit operator bool() const { return !rom.empty(); }
 };
@@ -49,7 +52,7 @@ std::string Hash(const fs::path& file) {
     return text;
 }
 
-fs::path wrapperFile;                 // <this mod's folder>\netplay\<coreName>, beside this DLL
+fs::path wrapperFile;                 // <this mod's folder>\netplay\<coreName>, beside this DLL: the shipped wrapper
 Block* ownerBlock = nullptr;          // for the wrapper in VEmu's emulator process (my console)
 Block* guestBlock = nullptr;          // for the wrapper in this process (another player's game, run here)
 std::mutex statusMutex;
@@ -58,6 +61,7 @@ std::string ownerLine, guestLine;     // for the F8 menu
 // ---- my console
 std::string myRom, myCore;            // what it runs, as the game script reports it
 bool wrapped = false;                 // ... through our wrapper
+std::string unfit;                    // why its core cannot run a netplay game, or empty
 Offer offer;                          // what a guest must have, filled while wrapped
 std::string asked; Clock::time_point askedAt{}, ownerLogged{};
 Clock::time_point gameAt{};           // when my console's game last changed
@@ -92,6 +96,67 @@ fs::path Emulation() { // VEmu's data folder
     return fs::path(std::wstring(text, sync->emulation(text, 32768)));
 }
 std::string Lower(std::string text) { for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c))); return text; }
+
+// A core's plain file name, as it sits in VEmu's cores folder. Also from another player: no folder, no "..".
+bool CoreFile(const std::string& name) {
+    return name.size() > 13 && name.size() <= 64 && Lower(name).ends_with("_libretro.dll") && name.find("..") == std::string::npos
+        && std::all_of(name.begin(), name.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-' || c == '.'; });
+}
+// libretro's description of a core (<name>.info): the player's own in VEmu's cores\info, else the one VEmu ships in
+// its mod folder (<mods>\<VEmu's folder>\dlls\cores\info), found the way Folder Sync finds this mod. Empty: none.
+std::string Info(const fs::path& core) {
+    const fs::path name = core.stem().wstring() + L".info";
+    std::vector<fs::path> places{Emulation() / "cores" / "info" / name};
+    std::error_code failed;
+    const fs::path mods = wrapperFile.parent_path().parent_path().parent_path();
+    for (fs::directory_iterator it(mods, fs::directory_options::skip_permission_denied, failed), end; !failed && it != end; it.increment(failed))
+        places.push_back(it->path() / "dlls" / "cores" / "info" / name);
+    for (const auto& place : places) {
+        std::ifstream in(place, std::ios::binary);
+        if (in) return std::string(std::istreambuf_iterator<char>(in), {});
+    }
+    return {};
+}
+std::string InfoValue(const std::string& info, const std::string& key) { // key = "value"
+    for (size_t at = 0; at < info.size();) {
+        const size_t end = std::min(info.find('\n', at), info.size());
+        const std::string line = info.substr(at, end - at);
+        at = end + 1;
+        if (!line.starts_with(key) || line.find_first_not_of(" \t", key.size()) == std::string::npos || line[line.find_first_not_of(" \t", key.size())] != '=') continue;
+        const size_t open = line.find('"'), close = line.rfind('"');
+        return open != std::string::npos && close > open ? Lower(line.substr(open + 1, close - open - 1)) : std::string();
+    }
+    return {};
+}
+// Why my console's core cannot run a netplay game, or empty. A core without a description is tried: the
+// once-a-second comparisons send everyone back to the video if it does not play the same on every PC.
+std::string Unfit(const fs::path& core) {
+    if (!CoreFile(Utf8(core.filename()))) return "its core is not a libretro core file";
+    // gambatte skips frames by counters that are not in its saved state, so a game loaded from the owner's state goes
+    // another way ("netplay-test replay", Link's Awakening DX).
+    // shortcut: a list of the cores measured; add any other core that fails netplay-test replay.
+    if (Lower(Utf8(core.filename())) == "gambatte_libretro.dll") return "its core (gambatte) does not play a loaded game the same on two PCs";
+    const std::string info = Info(core);
+    if (InfoValue(info, "hw_render") == "true") return "its core draws with the graphics card";
+    if (InfoValue(info, "savestate_features") == "null") return "its core cannot save the game's state";
+    return {};
+}
+bool SameBytes(const fs::path& a, const fs::path& b) {
+    std::ifstream x(a, std::ios::binary), y(b, std::ios::binary);
+    return x && y && std::equal(std::istreambuf_iterator<char>(x), {}, std::istreambuf_iterator<char>(y), {});
+}
+// VEmu loads our wrapper in place of the real core and finds that core's settings and description by the file's
+// name, so the wrapper carries the real core's name: one copy of the shipped file per core, made beside it the first
+// time that core is used, and made again when the shipped one changed (a copy VEmu has loaded stays as it is).
+fs::path WrapperFor(const std::string& name) {
+    const fs::path copy = wrapperFile.parent_path() / Path(name);
+    if (std::error_code failed; fs::equivalent(copy, wrapperFile, failed) || SameBytes(copy, wrapperFile)) return copy;
+    if (!CopyFileW(wrapperFile.c_str(), copy.c_str(), FALSE)) {
+        const DWORD error = GetLastError();
+        if (!SameBytes(copy, wrapperFile)) throw std::runtime_error("the netplay core file for " + name + " cannot be made (Windows error " + std::to_string(error) + ")");
+    }
+    return copy;
+}
 
 // VEmu keeps a state as <its folder>\saves\<system>\<game file's name>.state<slot>, with a picture beside it
 // (seen with 0.9.9 and 1.1.1). The whole saves folder is searched, so the system's folder need not be known.
@@ -136,24 +201,27 @@ void Start(int from, const Offer& wanted) {
     try {
         const std::wstring name = BlockName(GetCurrentProcessId()) + L"_g";
         if (!guestBlock) guestBlock = CreateBlock(name);
-        const fs::path root = Emulation(), core = root / "cores" / coreName;
+        if (!CoreFile(wanted.coreFile)) throw std::runtime_error("the owner's core is not a libretro core file");
+        const fs::path root = Emulation(), core = root / "cores" / Path(wanted.coreFile);
         std::error_code failed;
         if (!guestBlock || wrapperFile.empty() || !fs::is_regular_file(wrapperFile, failed)) throw std::runtime_error("the netplay core file is missing from the mod's folder");
-        if (!fs::is_regular_file(core, failed)) throw std::runtime_error("this PC has no SNES core in VEmu's folder");
+        if (!fs::is_regular_file(core, failed)) throw std::runtime_error("this PC has no " + wanted.coreFile + " in VEmu's cores folder");
         guestBlock->role.store(::netplay::Guest); guestBlock->epoch.store(0); guestBlock->stateAsk.store(0);
         guestBlock->head.store(0); guestBlock->frame.store(0); guestBlock->checked.store(0);
         SetCore(guestBlock, core);
         Runner::Setup setup;
         setup.wrapper = wrapperFile.wstring(); setup.block = name; setup.system = Utf8(root / "system");
-        setup.rom = [root, core, wanted](std::string& path, std::string& error) -> std::vector<uint8_t> {
+        setup.rom = [root, core, wanted](std::string& path, std::string& error, const std::string& extensions) -> std::vector<uint8_t> {
             try { // the same core build and the same game file as the owner's, or the two games part ways at once
-                if (Hash(core) != wanted.core) { error = "this PC's SNES core is another build than the owner's"; return {}; }
+                if (Hash(core) != wanted.core) { error = "this PC's " + wanted.coreFile + " is another build than the owner's"; return {}; }
                 for (const auto& entry : fs::recursive_directory_iterator(root / "roms", fs::directory_options::skip_permission_denied)) {
                     std::error_code skip;
                     if (!entry.is_regular_file(skip) || entry.file_size(skip) != wanted.size) continue;
                     try { if (Hash(entry.path()) != wanted.rom) continue; } catch (const std::exception&) { continue; } // a link or a locked file: not the game
-                    path = Utf8(entry.path());
-                    return RomBytes(entry.path(), error);
+                    std::string inner;
+                    auto bytes = RomBytes(entry.path(), error, extensions, &inner);
+                    path = Utf8(entry.path().parent_path() / Path(inner)); // the game's own name: some cores go by its ending
+                    return bytes;
                 }
                 error = "this PC does not have the same game file";
             } catch (const std::exception& ex) { error = ex.what(); }
@@ -186,13 +254,16 @@ void Console(const std::string& rom, const std::string& core) {
     if (rom == myRom && core == myCore) return;
     myRom = rom; myCore = core; gameAt = Clock::now();
     std::error_code failed;
-    wrapped = !rom.empty() && !core.empty() && !wrapperFile.empty() && fs::equivalent(Path(core), wrapperFile, failed) && !failed;
+    // through our wrapper: a core file in this mod's netplay folder (the shipped one or a copy named after a core)
+    wrapped = !rom.empty() && !core.empty() && !wrapperFile.empty() && fs::equivalent(Path(core).parent_path(), wrapperFile.parent_path(), failed) && !failed;
+    unfit = rom.empty() || core.empty() || wrapped ? std::string() : Unfit(Path(core));
     offer = {};
     if (rom.empty()) asked.clear(); // the same game started again by hand comes up on the real core: ask again
     if (wrapped) askedAt = {};      // the reload worked: another game started next is asked for at once, not mid-play
     if (wrapped && ownerBlock) try {
         offer.rom = Hash(Path(rom)); offer.size = fs::file_size(Path(rom));
-        offer.core = Hash(fs::path(std::wstring(ownerBlock->realCore, wcsnlen(ownerBlock->realCore, 512))));
+        const fs::path real(std::wstring(ownerBlock->realCore, wcsnlen(ownerBlock->realCore, 512)));
+        offer.core = Hash(real); offer.coreFile = Utf8(real.filename());
         Log("netplay: my console runs through the netplay core");
     } catch (const std::exception& ex) { offer = {}; Log(std::string("netplay: cannot read my game's files: ") + ex.what()); }
 }
@@ -238,13 +309,18 @@ void Tick() {
         && now - gameAt > std::chrono::seconds(10)) {
         const std::string game = myRom + "|" + myCore;
         std::error_code failed;
-        if (game != asked && Lower(Utf8(Path(myCore).filename())) == coreName && fs::is_regular_file(wrapperFile, failed)) {
+        fs::path wrapper;
+        if (game != asked && unfit.empty() && fs::is_regular_file(wrapperFile, failed)) {
             asked = game; askedAt = now;
+            try { wrapper = WrapperFor(Utf8(Path(myCore).filename())); }
+            catch (const std::exception& ex) { unfit = ex.what(); Log(std::string("netplay: ") + ex.what()); }
+        }
+        if (!wrapper.empty()) {
             SetCore(ownerBlock, Path(myCore));
             Forget();
             keepName = Path(myRom).stem().wstring(); keepSent = false; keepAt = now;
             keepSince = fs::file_time_type::clock::now() - std::chrono::seconds(2);
-            nlohmann::json message{{"t", "emuNet"}, {"core", Utf8(wrapperFile)}};
+            nlohmann::json message{{"t", "emuNet"}, {"core", Utf8(wrapper)}};
             for (int slot = 9; slot >= 3 && keepSlot < 0; --slot) if (SlotFiles(slot, false).empty()) keepSlot = slot;
             if (keepSlot >= 0) message["keep"] = keepSlot;
             sync->toLua(message.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).c_str());
@@ -272,8 +348,8 @@ void Tick() {
         Log("netplay: my game is at frame " + std::to_string(head) + "; player 2 held a button in " + std::to_string(down) + " of the last 600 frames");
     }
     Say(ownerLine, !wanted ? std::string()
-        : myRom.empty() ? "Start a SNES game to use true netplay."
-        : !wrapped ? (Lower(Utf8(Path(myCore).filename())) == coreName ? "Loading your game again through the netplay core..." : "True netplay works with SNES games only (the bsnes balanced core).")
+        : myRom.empty() ? "Start a console game to use true netplay."
+        : !wrapped ? (unfit.empty() ? "Loading your game again through the netplay core..." : "True netplay does not work with this game: " + unfit + ". It is shared as video.")
         : !Mine() ? "Waiting for the netplay core to start..."
         : !guests ? "Ready: a player who joins and has this game runs it on their own PC."
         : "A player runs your game on their own PC; only the buttons travel.");
@@ -324,7 +400,8 @@ template <class Call> auto Safe(const char* what, Call&& call) -> decltype(call(
 }
 Offer Read(const netplay_api::Offer* from) {
     if (!from) return {};
-    return {std::string(from->rom, strnlen(from->rom, 64)), std::string(from->core, strnlen(from->core, 64)), from->size};
+    return {std::string(from->rom, strnlen(from->rom, 64)), std::string(from->core, strnlen(from->core, 64)), from->size,
+            std::string(from->coreFile, strnlen(from->coreFile, 64))};
 }
 std::string Text(const char* text) { return text ? text : ""; }
 
@@ -338,6 +415,7 @@ extern "C" __declspec(dllexport) int netplay_connect(int version, const netplay_
                 const Offer now = Mine();
                 if (!now || !out) return false;
                 strncpy_s(out->rom, now.rom.c_str(), _TRUNCATE); strncpy_s(out->core, now.core.c_str(), _TRUNCATE); out->size = now.size;
+                strncpy_s(out->coreFile, now.coreFile.c_str(), _TRUNCATE);
                 return true;
             });
         },

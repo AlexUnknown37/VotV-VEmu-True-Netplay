@@ -25,7 +25,8 @@ public:
         std::wstring wrapper, block; // our wrapper core's file; the name of the shared block (role Guest)
         std::string system;          // the core's system folder (chip files), UTF-8
         // All four are called on the runner's thread.
-        std::function<std::vector<uint8_t>(std::string& path, std::string& error)> rom; // the game's bytes and its file name
+        // the game's bytes and its file name; the core's own file endings ("nes|fds") to find it inside a ZIP
+        std::function<std::vector<uint8_t>(std::string& path, std::string& error, const std::string& extensions)> rom;
         std::function<void(const uint8_t* bgra)> picture;                               // Width x Height, alpha 255
         std::function<void(const int16_t* stereo, size_t frames, double rate)> sound;   // the sound of one call
         std::function<void()> ended;                                                    // last call before the thread ends
@@ -65,7 +66,7 @@ private:
         switch (command) {
         case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: {
             const auto wanted = *static_cast<const retro_pixel_format*>(data);
-            if (wanted != RETRO_PIXEL_FORMAT_XRGB8888 && wanted != RETRO_PIXEL_FORMAT_RGB565) return false;
+            if (wanted != RETRO_PIXEL_FORMAT_XRGB8888 && wanted != RETRO_PIXEL_FORMAT_RGB565 && wanted != RETRO_PIXEL_FORMAT_0RGB1555) return false;
             active->format = wanted;
             return true;
         }
@@ -81,8 +82,7 @@ private:
     }
     static void Video(const void* data, unsigned width, unsigned height, size_t pitch) {
         Runner& r = *active;
-        // shortcut: a core that keeps libretro's old default picture format (15-bit) shows nothing; bsnes asks for 32-bit.
-        if (!data || !width || !height || r.format == RETRO_PIXEL_FORMAT_0RGB1555 || !r.setup.picture) return;
+        if (!data || !width || !height || !r.setup.picture) return;
         r.frame.resize(size_t(Width) * Height * 4);
         auto* out = reinterpret_cast<uint32_t*>(r.frame.data());
         for (unsigned y = 0; y < Height; ++y) {
@@ -90,10 +90,14 @@ private:
             for (unsigned x = 0; x < Width; ++x) {
                 const unsigned from = x * width / Width;
                 if (r.format == RETRO_PIXEL_FORMAT_XRGB8888) { uint32_t pixel; std::memcpy(&pixel, row + from * 4, 4); *out++ = pixel | 0xFF000000u; }
-                else {
+                else if (r.format == RETRO_PIXEL_FORMAT_RGB565) {
                     uint16_t pixel; std::memcpy(&pixel, row + from * 2, 2);
                     const uint32_t red = pixel >> 11, green = pixel >> 5 & 63, blue = pixel & 31;
                     *out++ = 0xFF000000u | (red << 3 | red >> 2) << 16 | (green << 2 | green >> 4) << 8 | (blue << 3 | blue >> 2);
+                } else { // libretro's old default, 15-bit, for a core that never names a format
+                    uint16_t pixel; std::memcpy(&pixel, row + from * 2, 2);
+                    const uint32_t red = pixel >> 10 & 31, green = pixel >> 5 & 31, blue = pixel & 31;
+                    *out++ = 0xFF000000u | (red << 3 | red >> 2) << 16 | (green << 3 | green >> 2) << 8 | (blue << 3 | blue >> 2);
                 }
             }
         }
@@ -111,12 +115,34 @@ private:
         return reinterpret_cast<F>(GetProcAddress(dll, name));
     }
 
+    // For a core that opens the game file itself (need_fullpath): the unpacked game under its own name, in a folder
+    // of this process's own in %TEMP%. Empty when it cannot be written; removed when the game ends.
+    static std::wstring WriteTemp(const std::string& path, const std::vector<uint8_t>& bytes) {
+        wchar_t base[MAX_PATH + 1]{}, wide[1024]{};
+        if (!GetTempPathW(MAX_PATH + 1, base) || !MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wide, 1024)) return {};
+        std::wstring name(wide);
+        name = name.substr(name.find_last_of(L"\\/") + 1); // npos + 1 == 0: no folder in it
+        for (auto& c : name) if (c < 32 || wcschr(L"<>:\"|?*", c)) c = L'_';
+        if (name.empty()) name = L"game";
+        const std::wstring folder = std::wstring(base) + L"votv-true-netplay-" + std::to_wstring(GetCurrentProcessId()), file = folder + L"\\" + name;
+        CreateDirectoryW(folder.c_str(), nullptr);
+        const HANDLE out = CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (out == INVALID_HANDLE_VALUE) return {};
+        DWORD wrote = 0;
+        const bool ok = WriteFile(out, bytes.data(), static_cast<DWORD>(bytes.size()), &wrote, nullptr) && wrote == bytes.size();
+        CloseHandle(out);
+        if (!ok) { DeleteFileW(file.c_str()); return {}; }
+        return file;
+    }
+    static std::string Utf8(const std::wstring& text) {
+        char out[2048]{};
+        return WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, out, sizeof out, nullptr, nullptr) ? out : "";
+    }
+
     void Work() {
         active = this;
         format = RETRO_PIXEL_FORMAT_0RGB1555;
-        std::string path, why;
-        const std::vector<uint8_t> rom = setup.rom ? setup.rom(path, why) : std::vector<uint8_t>();
-        HMODULE dll = rom.empty() ? nullptr : LoadLibraryExW(setup.wrapper.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+        HMODULE dll = LoadLibraryExW(setup.wrapper.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
         const auto useBlock = dll ? Symbol<void (*)(const wchar_t*)>(dll, "netplay_use_block") : nullptr;
         const auto run = dll ? Symbol<void (*)()>(dll, "retro_run") : nullptr;
         const auto loadGame = dll ? Symbol<bool (*)(const retro_game_info*)>(dll, "retro_load_game") : nullptr;
@@ -124,9 +150,10 @@ private:
         const auto deinit = dll ? Symbol<void (*)()>(dll, "retro_deinit") : nullptr;
         const auto unload = dll ? Symbol<void (*)()>(dll, "retro_unload_game") : nullptr;
         const auto info = dll ? Symbol<void (*)(retro_system_av_info*)>(dll, "retro_get_system_av_info") : nullptr;
-        if (rom.empty()) Fail(why.empty() ? "the game file is not here" : why);
-        else if (!dll) Fail("the netplay core file cannot be loaded");
-        else if (!useBlock || !run || !loadGame || !init || !deinit || !unload || !info) Fail("the netplay core file is not ours");
+        const auto about = dll ? Symbol<void (*)(retro_system_info*)>(dll, "retro_get_system_info") : nullptr;
+        std::wstring temp;
+        if (!dll) Fail("the netplay core file cannot be loaded");
+        else if (!useBlock || !run || !loadGame || !init || !deinit || !unload || !info || !about) Fail("the netplay core file is not ours");
         else {
             useBlock(setup.block.c_str());
             Symbol<void (*)(retro_environment_t)>(dll, "retro_set_environment")(Environment);
@@ -136,8 +163,16 @@ private:
             Symbol<void (*)(retro_input_poll_t)>(dll, "retro_set_input_poll")(Poll);
             Symbol<void (*)(retro_input_state_t)>(dll, "retro_set_input_state")(Input);
             init();
-            const retro_game_info game{path.c_str(), rom.data(), rom.size(), nullptr};
-            if (!loadGame(&game)) Fail("the core did not take the game (is the real core in VEmu's folder?)");
+            retro_system_info core{}; // through the wrapper: the real core's
+            about(&core);
+            std::string path, why;
+            const std::vector<uint8_t> rom = setup.rom ? setup.rom(path, why, core.valid_extensions ? core.valid_extensions : "") : std::vector<uint8_t>();
+            if (!rom.empty() && core.need_fullpath) temp = WriteTemp(path, rom);
+            const std::string given = temp.empty() ? path : Utf8(temp);
+            const retro_game_info game{given.c_str(), rom.data(), rom.size(), nullptr};
+            if (rom.empty()) Fail(why.empty() ? "the game file is not here" : why);
+            else if (core.need_fullpath && temp.empty()) Fail("the game file cannot be written out for the core");
+            else if (!loadGame(&game)) Fail("the core did not take the game (is the real core in VEmu's folder?)");
             else {
                 retro_system_av_info av{};
                 info(&av);
@@ -160,6 +195,7 @@ private:
             }
             deinit();
         }
+        if (!temp.empty()) { DeleteFileW(temp.c_str()); RemoveDirectoryW(temp.substr(0, temp.find_last_of(L'\\')).c_str()); }
         if (setup.ended) setup.ended();
         if (dll) FreeLibrary(dll);
         active = nullptr;

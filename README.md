@@ -1,16 +1,16 @@
 # VotV True Netplay
 
-True netplay for **VEmu**'s SNES games in **Voices of the Void** co-op. A friend who plays along at your console runs the game on their own PC and only the button presses travel, instead of watching a video of yours.
+True netplay for **VEmu**'s console games in **Voices of the Void** co-op. A friend who plays along at your console runs the game on their own PC and only the button presses travel, instead of watching a video of yours.
 
 This mod does nothing by itself. It is an add-on for the **VotV Folder Sync** mod, which runs on the **Multivoid** co-op mod; Folder Sync finds this one, loads it and lends it its connection, TV picture and sound. What it does for players, its limits and how to install it: [packaging/netplay/README.md](packaging/netplay/README.md). Changes: [packaging/netplay/CHANGELOG.md](packaging/netplay/CHANGELOG.md).
 
 ## Layout
 
 - `native/netplay/mod.cpp`: the mod's DLL (`true-netplay.dll`). The session rules and the guest's emulator.
-- `native/netplay/wrapper.cpp`: `bsnes2014_balanced_libretro.dll`, a small core file. It is not an emulator. VEmu loads it in place of the SNES core and it passes everything on to the player's real core, noting each frame's buttons.
+- `native/netplay/wrapper.cpp`: `bsnes2014_balanced_libretro.dll`, a small core file. It is not an emulator. VEmu loads it in place of the player's real core (bsnes, fceumm, mgba...) and it passes everything on to that core, noting each frame's buttons. For other cores the mod copies it under that core's name.
 - `native/netplay/session.h`, `runner.h`, `rom.h`, `netplay_block.h`: the netplay session, the guest's emulator loop, game files, and the memory shared with the wrapper.
 - `native/netplay/netplay_api.h`: the only line to Folder Sync: plain C tables, version-checked. Folder Sync carries a copy; the two `Version`s must match.
-- `native/netplay/test.cpp`: `netplay-test.exe`. `netplay-test connect <true-netplay.dll>` checks the DLL without the game.
+- `native/netplay/test.cpp`: `netplay-test.exe`. `netplay-test connect <true-netplay.dll>` checks the DLL without the game; `netplay-test run <wrapper> <core> <rom> <system dir> 10000 runner <rom>` plays an owner and a guest side by side and compares them; `netplay-test replay <core> <rom> <system dir>` checks that a core plays a loaded state on the same way.
 - `native/include/nlohmann`: nlohmann/json (MIT). `tools/core-step-test/libretro.h`: the libretro API header (MIT).
 
 ## Build

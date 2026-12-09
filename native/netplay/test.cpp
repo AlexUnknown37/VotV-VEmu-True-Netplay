@@ -48,7 +48,7 @@ struct Front {
     static inline unsigned polls = 0; // a frontend may read its controllers here: every frame must poll, netplay or not
     static void Poll() { ++polls; }
     static int16_t Input(unsigned port, unsigned device, unsigned index, unsigned id) {
-        if (device != RETRO_DEVICE_JOYPAD || index != 0 || id >= 12) return 0;
+        if (device != RETRO_DEVICE_JOYPAD || index != 0 || id >= 16) return 0;
         if (!owner) return static_cast<int16_t>(noise() & 1); // a guest's own buttons must never reach its game
         // The owner: start and confirm through the menus, then steer at random.
         uint32_t bits = (port + 1) * 0x9e3779b9u ^ (call / 12 * 0x85ebca6bu);
@@ -80,6 +80,9 @@ int Child(int argc, wchar_t** argv) { // child <wrapper> <rom> <system dir> <own
     char romPath[1024]; WideCharToMultiByte(CP_UTF8, 0, argv[3], -1, romPath, 1024, nullptr, nullptr);
     const retro_game_info game{romPath, rom.data(), rom.size(), nullptr};
     if (rom.empty() || !Symbol<bool (*)(const retro_game_info*)>(dll, "retro_load_game")(&game)) { std::printf("child: the ROM did not load\n"); return 4; }
+    retro_system_av_info av{};
+    Symbol<void (*)(retro_system_av_info*)>(dll, "retro_get_system_av_info")(&av);
+    const double low = av.timing.sample_rate / 80, high = av.timing.sample_rate / 45; // a frame's sound, give or take a third
     const auto run = Symbol<void (*)()>(dll, "retro_run");
     const auto size = Symbol<size_t (*)()>(dll, "retro_serialize_size");
     const auto save = Symbol<bool (*)(void*, size_t)>(dll, "retro_serialize");
@@ -97,7 +100,7 @@ int Child(int argc, wchar_t** argv) { // child <wrapper> <rom> <system dir> <own
         Front::heard = 0;
         run();
         if (Front::owner) { rewind.resize(size()); save(rewind.data(), rewind.size()); } // VEmu 1.x: a state after every frame, for its rewind
-        if (!Front::owner && (Front::heard < 400 || Front::heard > 700) && ++uneven <= 12) std::printf("child: call %u gave %zu sound frames\n", Front::call, Front::heard); // a guest: one frame of sound for every call
+        if (!Front::owner && (Front::heard < low || Front::heard > high) && ++uneven <= 12) std::printf("child: call %u gave %zu sound frames\n", Front::call, Front::heard); // a guest: one frame of sound for every call
         const unsigned roll = pace() % 1000;
         if (roll < 2) Sleep(120);          // a hitch
         else if (roll < 400) Sleep(1);     // an uneven pace
@@ -187,9 +190,12 @@ int Run(int argc, wchar_t** argv) { // run <wrapper> <real core> <rom> <system d
                 Runner::Setup setup;
                 setup.wrapper = argv[2]; setup.block = guestName;
                 char text[1024]; WideCharToMultiByte(CP_UTF8, 0, argv[5], -1, text, 1024, nullptr, nullptr); setup.system = text;
-                setup.rom = [&](std::string& path, std::string& error) { path = "game.sfc"; return RomBytes(guestRom, error); };
+                setup.rom = [&](std::string& path, std::string& error, const std::string& extensions) { return RomBytes(guestRom, error, extensions, &path); };
                 setup.picture = [&](const uint8_t*) { ++pictures; };
-                setup.sound = [&](const int16_t*, size_t count, double) { ++sounds; if (count < 400 || count > 700) ++uneven; };
+                setup.sound = [&](const int16_t*, size_t count, double rate) {
+                    ++sounds;
+                    if ((count < rate / 80 || count > rate / 45) && ++uneven <= 12) std::printf("runner: call %u gave %zu sound frames at %.0f Hz\n", sounds.load(), count, rate);
+                };
                 runner.Start(std::move(setup));
             } else {
                 guestChild = Spawn(base + L"guest 0", guestName.c_str());
@@ -287,7 +293,89 @@ int Probe(int argc, wchar_t** argv) {
         run();
     }
     std::printf("%s\n", out.c_str());
+    if (argc > 7) std::ofstream(argv[7], std::ios::binary).write(reinterpret_cast<const char*>(state.data()), static_cast<std::streamsize>(state.size())); // the last state, to compare two runs
     return 0;
+}
+
+// replay <core> <rom> <system dir> [frames] [load|reset|fresh]: does a loaded state play on exactly as the game did?
+// Runs to frame 600, saves, runs on, loads that save and runs the same frames again with the same buttons. Prints,
+// once a second, the hash of the whole state and of what netplay compares (GameHash) for both passes: a compared
+// part that stays equal while the state differs means the state holds something that is not the game.
+// "load" and "reset": the save is taken the moment after the player loaded a state or reset, as the owner's PC saves
+// one for a guest then. "fresh": the second pass runs in a second copy of the core that never ran before, as a
+// guest's does.
+struct ReplayCore {
+    void (*run)(); size_t (*size)(); bool (*save)(void*, size_t); bool (*load)(const void*, size_t); void (*reset)();
+    void* (*memory)(unsigned); size_t (*memorySize)(unsigned);
+};
+bool OpenReplayCore(const std::wstring& path, const retro_game_info& game, ReplayCore& core) {
+    HMODULE dll = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!dll) return false;
+    Symbol<void (*)(retro_environment_t)>(dll, "retro_set_environment")(Front::Environment);
+    Symbol<void (*)(retro_video_refresh_t)>(dll, "retro_set_video_refresh")(Front::Video);
+    Symbol<void (*)(retro_audio_sample_t)>(dll, "retro_set_audio_sample")(Front::Sample);
+    Symbol<void (*)(retro_audio_sample_batch_t)>(dll, "retro_set_audio_sample_batch")(Front::Batch);
+    Symbol<void (*)(retro_input_poll_t)>(dll, "retro_set_input_poll")(Front::Poll);
+    Symbol<void (*)(retro_input_state_t)>(dll, "retro_set_input_state")(Front::Input);
+    Symbol<void (*)()>(dll, "retro_init")();
+    if (!Symbol<bool (*)(const retro_game_info*)>(dll, "retro_load_game")(&game)) return false;
+    core = {Symbol<void (*)()>(dll, "retro_run"), Symbol<size_t (*)()>(dll, "retro_serialize_size"),
+        Symbol<bool (*)(void*, size_t)>(dll, "retro_serialize"), Symbol<bool (*)(const void*, size_t)>(dll, "retro_unserialize"),
+        Symbol<void (*)()>(dll, "retro_reset"), Symbol<void* (*)(unsigned)>(dll, "retro_get_memory_data"),
+        Symbol<size_t (*)(unsigned)>(dll, "retro_get_memory_size")};
+    return true;
+}
+int Replay(int argc, wchar_t** argv) {
+    if (argc < 5) return 2;
+    Front::owner = true;
+    { char text[1024]; WideCharToMultiByte(CP_UTF8, 0, argv[4], -1, text, 1024, nullptr, nullptr); Front::system = text; }
+    const unsigned frames = argc > 5 ? wcstoul(argv[5], nullptr, 10) : 600;
+    const std::wstring after = argc > 6 ? argv[6] : L"";
+    std::ifstream file(argv[3], std::ios::binary);
+    std::vector<char> rom((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    char romPath[1024]; WideCharToMultiByte(CP_UTF8, 0, argv[3], -1, romPath, 1024, nullptr, nullptr);
+    const retro_game_info game{romPath, rom.data(), rom.size(), nullptr};
+    ReplayCore one{}, two{};
+    if (rom.empty() || !OpenReplayCore(argv[2], game, one)) return 4;
+    const auto hashes = [](const ReplayCore& core) {
+        std::vector<uint8_t> state(core.size());
+        core.save(state.data(), state.size());
+        return std::make_pair(HashBytes(state.data(), state.size()), GameHash(core.memory, core.memorySize, state.data(), state.size()));
+    };
+    for (Front::call = 0; Front::call < 600; ++Front::call) one.run();
+    std::vector<uint8_t> kept(one.size());
+    if (after == L"load") {
+        one.save(kept.data(), kept.size());
+        for (; Front::call < 900; ++Front::call) one.run();
+        one.load(kept.data(), kept.size());
+    } else if (after == L"reset") one.reset();
+    one.save(kept.data(), kept.size());
+    std::vector<std::pair<uint64_t, uint64_t>> first, second;
+    for (Front::call = 600; Front::call < 600 + frames; ++Front::call) {
+        one.run();
+        if (Front::call % 60 == 59) first.push_back(hashes(one));
+    }
+    two = one;
+    if (after == L"fresh") { // the same file under its own name in a folder of its own: Windows loads it a second time
+        wchar_t temp[MAX_PATH + 1]{};
+        GetTempPathW(MAX_PATH + 1, temp);
+        const std::filesystem::path folder = std::filesystem::path(temp) / (L"votv-replay-" + std::to_wstring(GetCurrentProcessId()));
+        std::error_code failed;
+        std::filesystem::create_directories(folder, failed);
+        const std::filesystem::path copy = folder / std::filesystem::path(argv[2]).filename();
+        std::filesystem::copy_file(argv[2], copy, std::filesystem::copy_options::overwrite_existing, failed);
+        if (failed || !OpenReplayCore(copy.wstring(), game, two)) { std::printf("the second copy of the core did not start\n"); return 4; }
+    }
+    two.load(kept.data(), kept.size());
+    for (Front::call = 600; Front::call < 600 + frames; ++Front::call) {
+        two.run();
+        if (Front::call % 60 == 59) second.push_back(hashes(two));
+    }
+    int stateDiffers = 0, ramDiffers = 0;
+    for (size_t i = 0; i < first.size(); ++i) { stateDiffers += first[i].first != second[i].first; ramDiffers += first[i].second != second[i].second; }
+    std::printf("state size %zu, RAM size %zu: of %zu checks the state differed in %d, what netplay compares in %d\n",
+        kept.size(), one.memorySize(RETRO_MEMORY_SYSTEM_RAM), first.size(), stateDiffers, ramDiffers);
+    return ramDiffers ? 1 : 0;
 }
 
 // hold <game pid> <real core> [seconds]: lab tool, for a real game with VEmu before our mod has its netplay part.
@@ -341,9 +429,10 @@ int Connect(int argc, wchar_t** argv) {
     const auto connect = dll ? reinterpret_cast<netplay_api::Connect>(GetProcAddress(dll, "netplay_connect")) : nullptr;
     if (!connect) { std::printf("FAIL  cannot load the DLL or find netplay_connect (%lu)\n", GetLastError()); return 1; }
     static bool wanted = false; static int told = 0;
+    static std::wstring emulation = L"C:\\nowhere\\VEmu";
     static const netplay_api::Host host{
         [](const char* text) { std::printf("  log: %s\n", text); },
-        [](wchar_t* out, size_t count) -> size_t { const wchar_t dir[] = L"C:\\nowhere\\VEmu"; if (count < std::size(dir)) return 0; wmemcpy(out, dir, std::size(dir)); return std::size(dir) - 1; },
+        [](wchar_t* out, size_t count) -> size_t { if (count <= emulation.size()) return 0; wmemcpy(out, emulation.c_str(), emulation.size() + 1); return emulation.size(); },
         [](const wchar_t*, char*) { return false; },
         [] { return wanted; },
         [](const char*) { ++told; },
@@ -366,9 +455,22 @@ int Connect(int argc, wchar_t** argv) {
     mod.tick(); mod.console("", ""); mod.reset(); mod.guest(1, true); mod.guest(9, true); mod.fromGuest(7, nullptr, 0); mod.fromOwner(nullptr, 0); mod.play(-1, nullptr); mod.tick();
     check(!mod.mine(&offer) && !mod.live() && !mod.showing() && !mod.busy(), "idle: no offer, nothing running");
     check(mod.line(true, line, sizeof line) == 0 && line[0] == 0, "idle: no status line for the owner");
-    wanted = true; mod.console("C:\\nowhere\\game.sfc", "C:\\nowhere\\VEmu\\cores\\other_libretro.dll"); mod.tick();
+    wanted = true; mod.console("C:\\nowhere\\game.sfc", "C:\\nowhere\\VEmu\\cores\\other.dll"); mod.tick();
     check(mod.line(true, line, 8) == 7 && line[7] == 0, "a status line is cut to the caller's room");
-    check(!mod.mine(&offer) && told == 0, "a game on another core is neither offered nor loaded again");
+    check(!mod.mine(&offer) && told == 0, "a game on a file that is no libretro core is neither offered nor loaded again");
+    // A core whose description says it draws with the graphics card (the N64 ones) is shared as video.
+    wchar_t temp[MAX_PATH + 1]{};
+    GetTempPathW(MAX_PATH + 1, temp);
+    emulation = std::wstring(temp) + L"votv-netplay-test-" + std::to_wstring(GetCurrentProcessId());
+    std::filesystem::create_directories(emulation + L"\\cores\\info");
+    std::ofstream(emulation + L"\\cores\\info\\n64_libretro.info") << "display_name = \"N64\"\r\nhw_render = \"true\"\r\n";
+    char core[1024]{}, full[256]{};
+    WideCharToMultiByte(CP_UTF8, 0, (emulation + L"\\cores\\n64_libretro.dll").c_str(), -1, core, sizeof core, nullptr, nullptr);
+    mod.console("C:\\nowhere\\game.z64", core); mod.tick();
+    mod.line(true, full, sizeof full);
+    check(!mod.mine(&offer) && told == 0 && std::string(full).find("graphics card") != std::string::npos, "a core that draws with the graphics card is shared as video");
+    std::error_code gone;
+    std::filesystem::remove_all(emulation, gone);
     return failed != 0;
 }
 
@@ -376,6 +478,7 @@ int wmain(int argc, wchar_t** argv) {
     if (argc > 1 && std::wstring(argv[1]) == L"connect") return Connect(argc, argv);
     if (argc > 1 && std::wstring(argv[1]) == L"hold") return Hold(argc, argv);
     if (argc > 1 && std::wstring(argv[1]) == L"probe") return Probe(argc, argv);
+    if (argc > 1 && std::wstring(argv[1]) == L"replay") return Replay(argc, argv);
     if (argc > 1 && std::wstring(argv[1]) == L"child") return Child(argc, argv);
     if (argc > 1 && std::wstring(argv[1]) == L"run") return Run(argc, argv);
     std::printf("usage: netplay-test run <wrapper dll> <real core dll> <rom> <system dir> [frames]\n");
