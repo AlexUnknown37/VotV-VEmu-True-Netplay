@@ -11,6 +11,7 @@
 #include "session.h"
 #include "runner.h"
 #include "rom.h"
+#include "options.h"
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
@@ -28,26 +29,54 @@ struct Front {
     static inline bool owner = false;
     static inline unsigned call = 0;
     static inline std::mt19937 noise{7};
+    static inline CoreDefaults defaults;
     static bool Environment(unsigned command, void* data) {
+        defaults.Take(command, data); // as the wrapper: the core's own defaults (a test without the wrapper asks this frontend)
+        static const bool logged = GetEnvironmentVariableW(L"VOTV_TEST_ENVLOG", nullptr, 0) != 0; // every request, for a core that will not start
+        if (logged) std::printf("front: environment %u (%u)%s%s\n", command & 0xFFFF, command >> 16,
+            command == RETRO_ENVIRONMENT_GET_VARIABLE ? " " : "", command == RETRO_ENVIRONMENT_GET_VARIABLE ? static_cast<retro_variable*>(data)->key : "");
+        if (logged && command == RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS) // which libretro button is which on the console
+            for (const auto* d = static_cast<const retro_input_descriptor*>(data); d->description; ++d)
+                std::printf("front:   port %u device %u index %u id %u = %s\n", d->port, d->device, d->index, d->id, d->description);
         switch (command) {
         case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: return true;
         case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
         case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY: *static_cast<const char**>(data) = system.c_str(); return true;
-        case RETRO_ENVIRONMENT_GET_VARIABLE: static_cast<retro_variable*>(data)->value = nullptr; return false;
+        case RETRO_ENVIRONMENT_GET_VARIABLE: {
+            const bool known = defaults.Answer(static_cast<retro_variable*>(data), !GetEnvironmentVariableW(L"VOTV_TEST_CORE_DEFAULTS", nullptr, 0));
+            if (logged) std::printf("front:   = %s\n", known ? static_cast<retro_variable*>(data)->value : "(none)");
+            return known;
+        }
+        case RETRO_ENVIRONMENT_GET_PERF_INTERFACE: return CoreDefaults::Perf(static_cast<retro_perf_callback*>(data));
         case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE: *static_cast<bool*>(data) = false; return true;
         case RETRO_ENVIRONMENT_GET_CAN_DUPE: *static_cast<bool*>(data) = true; return true;
         case RETRO_ENVIRONMENT_SET_VARIABLES: case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS:
         case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO: case RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL: return true;
+        case RETRO_ENVIRONMENT_SET_HW_RENDER: std::printf("front: the core asked for the graphics card (refused)\n"); return false;
+        // VOTV_TEST_OPTV2: take core options in their newer list, as VEmu 1.x does (our runner does not)
+        case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION:
+            if (!GetEnvironmentVariableW(L"VOTV_TEST_OPTV2", nullptr, 0)) return false;
+            *static_cast<unsigned*>(data) = 2; return true;
+        case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2: case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL:
+            return GetEnvironmentVariableW(L"VOTV_TEST_OPTV2", nullptr, 0) != 0;
         default: return false;
         }
     }
-    static void Video(const void*, unsigned, unsigned, size_t) {}
+    static inline unsigned pictures = 0; // pictures the core gave (software ones)
+    static void Video(const void* data, unsigned, unsigned, size_t) { if (data) ++pictures; }
     static inline size_t heard = 0; // sound frames in this retro_run call
     static void Sample(int16_t, int16_t) { ++heard; }
     static size_t Batch(const int16_t*, size_t frames) { heard += frames; return frames; }
     static inline unsigned polls = 0; // a frontend may read its controllers here: every frame must poll, netplay or not
     static void Poll() { ++polls; }
     static int16_t Input(unsigned port, unsigned device, unsigned index, unsigned id) {
+        // Analog sticks (the N64's): the owner's are uneven numbers the wrapper must round the same way on every PC.
+        if (device == RETRO_DEVICE_ANALOG && index < 2 && id < 2) {
+            if (!owner) return static_cast<int16_t>(noise());
+            uint32_t bits = (port * 4 + index * 2 + id + 1) * 0x9e3779b9u ^ (call / 12 * 0x85ebca6bu);
+            bits ^= bits >> 16; bits *= 0x7feb352du; bits ^= bits >> 15;
+            return call < 1500 ? 0 : static_cast<int16_t>(bits);
+        }
         if (device != RETRO_DEVICE_JOYPAD || index != 0 || id >= 16) return 0;
         if (!owner) return static_cast<int16_t>(noise() & 1); // a guest's own buttons must never reach its game
         // The owner: start and confirm through the menus, then steer at random.
@@ -82,13 +111,15 @@ int Child(int argc, wchar_t** argv) { // child <wrapper> <rom> <system dir> <own
     if (rom.empty() || !Symbol<bool (*)(const retro_game_info*)>(dll, "retro_load_game")(&game)) { std::printf("child: the ROM did not load\n"); return 4; }
     retro_system_av_info av{};
     Symbol<void (*)(retro_system_av_info*)>(dll, "retro_get_system_av_info")(&av);
-    const double low = av.timing.sample_rate / 80, high = av.timing.sample_rate / 45; // a frame's sound, give or take a third
+    const double low = av.timing.sample_rate / 80, high = av.timing.sample_rate / 20; // a frame's sound: three quarters of a frame up to three frames (mgba's Game Boy core gives that much on frames with the screen off)
     const auto run = Symbol<void (*)()>(dll, "retro_run");
     const auto size = Symbol<size_t (*)()>(dll, "retro_serialize_size");
     const auto save = Symbol<bool (*)(void*, size_t)>(dll, "retro_serialize");
     const auto load = Symbol<bool (*)(const void*, size_t)>(dll, "retro_unserialize");
     const auto reset = Symbol<void (*)()>(dll, "retro_reset");
-    HANDLE stop = OpenEventW(SYNCHRONIZE, FALSE, L"Local\\votv_netplay_test_stop");
+    wchar_t stopName[128]{}; // the event of the test that started this program: tests running side by side stay apart
+    GetEnvironmentVariableW(L"VOTV_TEST_STOP", stopName, 128);
+    HANDLE stop = OpenEventW(SYNCHRONIZE, FALSE, stopName);
     std::vector<uint8_t> kept, rewind;
     std::mt19937 pace{Front::owner ? 1u : 2u};
     unsigned uneven = 0;
@@ -160,7 +191,9 @@ int Run(int argc, wchar_t** argv) { // run <wrapper> <real core> <rom> <system d
     if (!ownerBlock || !guestBlock) { std::printf("cannot create the shared blocks\n"); return 3; }
     guestBlock->role.store(Guest); // the owner starts as a plain game; netplay is switched on while it runs
     wcsncpy_s(ownerBlock->realCore, argv[3], _TRUNCATE); wcsncpy_s(guestBlock->realCore, argv[3], _TRUNCATE);
-    HANDLE stop = CreateEventW(nullptr, TRUE, FALSE, L"Local\\votv_netplay_test_stop");
+    const std::wstring stopName = L"Local\\votv_netplay_test_stop_" + std::to_wstring(pid);
+    SetEnvironmentVariableW(L"VOTV_TEST_STOP", stopName.c_str()); // the children inherit it
+    HANDLE stop = CreateEventW(nullptr, TRUE, FALSE, stopName.c_str());
     const std::wstring base = L"\"" + std::wstring(self) + L"\" child \"" + argv[2] + L"\" \"" + argv[4] + L"\" \"" + argv[5] + L"\" ";
     HANDLE ownerChild = Spawn(base + L"owner " + std::to_wstring(frames) + L" --pipe \\\\.\\pipe\\lcpp_" + std::to_wstring(pid) + L"_1", nullptr);
     if (!ownerChild) { std::printf("cannot start the owner\n"); return 3; }
@@ -194,7 +227,7 @@ int Run(int argc, wchar_t** argv) { // run <wrapper> <real core> <rom> <system d
                 setup.picture = [&](const uint8_t*) { ++pictures; };
                 setup.sound = [&](const int16_t*, size_t count, double rate) {
                     ++sounds;
-                    if ((count < rate / 80 || count > rate / 45) && ++uneven <= 12) std::printf("runner: call %u gave %zu sound frames at %.0f Hz\n", sounds.load(), count, rate);
+                    if ((count < rate / 80 || count > rate / 20) && ++uneven <= 12) std::printf("runner: call %u gave %zu sound frames at %.0f Hz\n", sounds.load(), count, rate);
                 };
                 runner.Start(std::move(setup));
             } else {
@@ -205,9 +238,10 @@ int Run(int argc, wchar_t** argv) { // run <wrapper> <real core> <rom> <system d
         }
         owner.Tick([&](int, const Bytes& message) { return down.Send(message); });
         down.Deliver([&](Bytes& message) {
-            if (spoilLeft > 0 && at >= spoilAt && message[0] == 'L' && guestBlock->epoch.load() == ownerBlock->epoch.load()) {
+            // by the lines' own frame: a guest catching up on a big state (N64) gets the owner's frame 2500 much later
+            if (spoilLeft > 0 && message[0] == 'L' && wire::Get<uint32_t>(message, 5) >= spoilAt && guestBlock->epoch.load() == ownerBlock->epoch.load()) {
                 if (!spoiled) { spoiled = true; comparedAtSpoil = guest.compared; mismatchesBefore = guest.mismatches; std::printf("wrong lines from frame %u on (game state %u)\n", wire::Get<uint32_t>(message, 5), guestBlock->epoch.load()); }
-                for (int i = 0; i < message[9] && spoilLeft > 0; ++i, --spoilLeft) { message[10 + i * 4] ^= 0xFF; message[11 + i * 4] ^= 0x0F; } // wrong buttons, on purpose
+                for (int i = 0; i < message[9] && spoilLeft > 0; ++i, --spoilLeft) { message[10 + i * LineBytes] ^= 0xFF; message[11 + i * LineBytes] ^= 0x0F; } // wrong buttons, on purpose
             }
             guest.Receive(message);
         });
@@ -308,6 +342,22 @@ struct ReplayCore {
     void (*run)(); size_t (*size)(); bool (*save)(void*, size_t); bool (*load)(const void*, size_t); void (*reset)();
     void* (*memory)(unsigned); size_t (*memorySize)(unsigned);
 };
+// Where a core crashed: its module and the offset in it, printed by the test instead of a silent exit.
+int Where(EXCEPTION_POINTERS* info) {
+    const void* at = info->ExceptionRecord->ExceptionAddress;
+    if (!at) { // a call through a null pointer: name the caller instead (the return address on top of the stack)
+        std::printf("crash: a null function was called from ");
+        at = *reinterpret_cast<void* const*>(info->ContextRecord->Rsp);
+    }
+    HMODULE module = nullptr; wchar_t name[MAX_PATH] = L"?";
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCWSTR>(at), &module)) GetModuleFileNameW(module, name, MAX_PATH);
+    std::printf("crash %08lx in %ls at +0x%llx\n", info->ExceptionRecord->ExceptionCode, name,
+        static_cast<unsigned long long>(static_cast<const char*>(at) - reinterpret_cast<const char*>(module)));
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+bool Guarded(void (*init)(), bool (*load)(const retro_game_info*), const retro_game_info* game) {
+    __try { init(); return load(game); } __except (Where(GetExceptionInformation())) { return false; }
+}
 bool OpenReplayCore(const std::wstring& path, const retro_game_info& game, ReplayCore& core) {
     HMODULE dll = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!dll) return false;
@@ -317,8 +367,7 @@ bool OpenReplayCore(const std::wstring& path, const retro_game_info& game, Repla
     Symbol<void (*)(retro_audio_sample_batch_t)>(dll, "retro_set_audio_sample_batch")(Front::Batch);
     Symbol<void (*)(retro_input_poll_t)>(dll, "retro_set_input_poll")(Front::Poll);
     Symbol<void (*)(retro_input_state_t)>(dll, "retro_set_input_state")(Front::Input);
-    Symbol<void (*)()>(dll, "retro_init")();
-    if (!Symbol<bool (*)(const retro_game_info*)>(dll, "retro_load_game")(&game)) return false;
+    if (!Guarded(Symbol<void (*)()>(dll, "retro_init"), Symbol<bool (*)(const retro_game_info*)>(dll, "retro_load_game"), &game)) return false;
     core = {Symbol<void (*)()>(dll, "retro_run"), Symbol<size_t (*)()>(dll, "retro_serialize_size"),
         Symbol<bool (*)(void*, size_t)>(dll, "retro_serialize"), Symbol<bool (*)(const void*, size_t)>(dll, "retro_unserialize"),
         Symbol<void (*)()>(dll, "retro_reset"), Symbol<void* (*)(unsigned)>(dll, "retro_get_memory_data"),
@@ -350,11 +399,21 @@ int Replay(int argc, wchar_t** argv) {
         one.load(kept.data(), kept.size());
     } else if (after == L"reset") one.reset();
     one.save(kept.data(), kept.size());
+    const auto* saveBytes = static_cast<const uint8_t*>(one.memory(RETRO_MEMORY_SAVE_RAM));
+    const uint64_t saveBefore = saveBytes ? HashBytes(saveBytes, one.memorySize(RETRO_MEMORY_SAVE_RAM)) : 0;
     std::vector<std::pair<uint64_t, uint64_t>> first, second;
+    const auto began = std::chrono::steady_clock::now();
+    const unsigned picturesBefore = Front::pictures;
     for (Front::call = 600; Front::call < 600 + frames; ++Front::call) {
         one.run();
         if (Front::call % 60 == 59) first.push_back(hashes(one));
     }
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+    std::vector<uint8_t> packed(mz_compressBound(static_cast<mz_ulong>(kept.size())));
+    mz_ulong packedSize = static_cast<mz_ulong>(packed.size());
+    mz_compress2(packed.data(), &packedSize, kept.data(), static_cast<mz_ulong>(kept.size()), 1);
+    std::printf("speed: %.1f frames a second (with a state saved every 60), %u pictures; the state packs to %lu bytes\n",
+        frames / seconds, Front::pictures - picturesBefore, static_cast<unsigned long>(packedSize));
     two = one;
     if (after == L"fresh") { // the same file under its own name in a folder of its own: Windows loads it a second time
         wchar_t temp[MAX_PATH + 1]{};
@@ -366,7 +425,16 @@ int Replay(int argc, wchar_t** argv) {
         std::filesystem::copy_file(argv[2], copy, std::filesystem::copy_options::overwrite_existing, failed);
         if (failed || !OpenReplayCore(copy.wstring(), game, two)) { std::printf("the second copy of the core did not start\n"); return 4; }
     }
-    two.load(kept.data(), kept.size());
+    if (after == L"fresh") std::printf("the fresh core's state size before its first frame: %zu (the running core's: %zu)\n", two.size(), kept.size());
+    if (!two.load(kept.data(), kept.size())) { // as the wrapper does for a guest: one frame first, then again
+        two.run();
+        std::printf(two.load(kept.data(), kept.size()) ? "the core took the state only after one frame\n" : "the core refused the state\n");
+    }
+    // The game's save memory (cartridge battery, N64 EEPROM): if the run wrote it and a loaded state does not bring
+    // the old one back, it is outside the state, and two PCs whose save memories differ play differently.
+    const auto saveHash = [](const ReplayCore& core) { const auto* bytes = static_cast<const uint8_t*>(core.memory(RETRO_MEMORY_SAVE_RAM)); return bytes ? HashBytes(bytes, core.memorySize(RETRO_MEMORY_SAVE_RAM)) : 0; };
+    std::printf("save memory: %zu bytes, %s during the first pass, %s\n", one.memorySize(RETRO_MEMORY_SAVE_RAM),
+        saveBefore != saveHash(one) ? "written" : "not written", saveHash(two) == saveBefore ? "as it was before after the load" : "NOT as it was before after the load");
     for (Front::call = 600; Front::call < 600 + frames; ++Front::call) {
         two.run();
         if (Front::call % 60 == 59) second.push_back(hashes(two));
@@ -475,6 +543,8 @@ int Connect(int argc, wchar_t** argv) {
 }
 
 int wmain(int argc, wchar_t** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0); // a crashing core loses nothing printed
+    SetUnhandledExceptionFilter([](EXCEPTION_POINTERS* info) -> LONG { Where(info); return EXCEPTION_CONTINUE_SEARCH; });
     if (argc > 1 && std::wstring(argv[1]) == L"connect") return Connect(argc, argv);
     if (argc > 1 && std::wstring(argv[1]) == L"hold") return Hold(argc, argv);
     if (argc > 1 && std::wstring(argv[1]) == L"probe") return Probe(argc, argv);

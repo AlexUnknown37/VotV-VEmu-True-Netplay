@@ -15,10 +15,11 @@ Any console game whose VEmu core can save the game's state and draws without the
 | SNES | `bsnes2014_balanced` | works, also in the game |
 | NES | `fceumm` | works, also in the game |
 | PC Engine / TurboGrafx-16 | `mednafen_pce_fast` | works (tested without the game) |
-| Game Boy Advance | `mgba` | works (tested without the game). After the owner loads a save or resets, the guest's game is copied over once more: a pause of a few seconds on the guest's TV |
-| Game Boy, Game Boy Color | `mgba` | not yet: the two games fall out of step, and the guest goes back to the video |
+| Game Boy Advance | `mgba` | works (tested without the game) |
+| Game Boy, Game Boy Color | `mgba` | works (tested without the game) |
 | Game Boy, Game Boy Color | `gambatte` | does not: a loaded game goes another way on the other PC. Shared as video |
-| Nintendo 64 | `mupen64plus_next`, `parallel_n64` | does not: they draw with the graphics card |
+| Nintendo 64 | `parallel_n64` | works, also in the game (Super Mario 64). Runs in software while true netplay is ticked |
+| Nintendo 64 | `mupen64plus_next` | does not: it draws with the graphics card. Use `parallel_n64` |
 
 Other cores are tried: if the two games ever differ three times, everyone goes back to the video. With a core that does not work, the F8 menu says why and the game is shared as video.
 
@@ -34,7 +35,7 @@ Other cores are tried: if the two games ever differ three times, everyone goes b
 ## How to use it
 
 - **The console's owner** ticks **True netplay** in F8. The game is loaded again once (about 8 seconds; players holding a controller press F9 again) and goes on where it was. For that, VEmu saves a state into a free state slot (9 down to 3, one that holds no state of yours for this game), loads it back and the file is deleted; if all seven are taken, the game starts from the beginning.
-- **A player who takes a controller** with F9 and has this mod, the same game file and the same core switches to their own emulator by itself. Joining copies the owner's running game over (under 0.5 MB for the systems above, a few seconds, during which the TV stands still). Leaving the controller returns to the video.
+- **A player who takes a controller** with F9 and has this mod, the same game file and the same core switches to their own emulator by itself. Joining copies the owner's running game over, with its save memory, packed (under 0.5 MB for most systems, a few seconds, during which the TV stands still; N64 longer, see Limits). Leaving the controller returns to the video.
 - **Both ways stay.** Untick **Run the game on my own PC when I play along** in F8 to keep playing through the video.
 - The two games are compared once a second. If they ever differ, the owner's game is copied over again; after three differences that player goes back to the video. The same happens when nothing arrives from the owner's game for 30 seconds.
 - **Saving and loading your VotV game** works as without the mod: VEmu 1.x puts the console's game back where it was, on VEmu's own core, and the save never names a file of this mod. If true netplay is still ticked, the game is loaded again through it ten seconds later. The tick is not remembered when you quit the game.
@@ -42,8 +43,10 @@ Other cores are tried: if the two games ever differ three times, everyone goes b
 
 ## Limits
 
-- Player 1 and 2 only, and buttons only: analog sticks are not sent. A third player who takes a controller watches on their own emulator; their buttons are not used.
-- While true netplay is ticked, the core runs with its own default options on every PC. Options you changed for that core in VEmu count again when you untick it.
+- Players 1 to 4, analog sticks included. A guest's sticks travel only with Folder Sync 0.5.0 test 2 from this build on; an older Folder Sync sends a guest's twelve SNES buttons only, so on the N64 that guest could neither steer nor press Z.
+- Turbo buttons that the core itself offers (for example mGBA's and FCEUmm's "Turbo A") do nothing while true netplay is ticked: their timing is not part of the game's saved state, so two PCs would press them at different moments.
+- **N64:** joining copies about 1.5 MB packed (16.8 MB unpacked), so it takes longer than for the other systems: 15 to 25 seconds in the test without the game, a few seconds between two games on one PC, with up to three short gaps in the guest's sound while it catches up. The owner's game pauses for about a tenth of a second each time a player joins, after a load or a reset, and after a repair, while the core is started afresh on every PC (its software renderer keeps something no saved state holds).
+- While true netplay is ticked, the core runs with its own default options on every PC (`parallel_n64`: with its software renderer, angrylion). Options you changed for that core in VEmu count again once you untick it and start the game again (unticking alone leaves the running game on the netplay core).
 - The owner's presses are instant. A guest's press shows after one trip to the owner and back, on both screens at the same moment.
 - The two F8 switches are not remembered after a restart.
 - VEmu's "Resume delay" setting above about 8 seconds: with true netplay ticked, a game loaded from a VotV save then starts from the beginning.

@@ -10,17 +10,20 @@
 #include <windows.h>
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 #include <string>
 
 namespace netplay {
-constexpr uint32_t Magic = 0x31504E56; // "VNP1"
+constexpr uint32_t Magic = 0x32504E56; // "VNP2"
 constexpr int64_t LineCount = 4096;    // about 68 s of frames
-constexpr uint32_t StateMax = 4 * 1024 * 1024; // bsnes2014 states are 0.38 MB
+constexpr uint32_t StateMax = 24 * 1024 * 1024; // bsnes2014 states are 0.38 MB, parallel_n64's 16.8 MB
 constexpr int64_t CheckEvery = 60, CheckCount = 64;
 enum Role : int32_t { Off = 0, Owner = 1, Guest = 2 };
 
-// shortcut: two controller ports (the core asks for no more without a multitap); widen pad[] for four players.
-struct Line { uint16_t pad[2]; uint8_t epoch; uint8_t spare; };
+// One frame's controls: the buttons of players 1 to 4, and their analog sticks (left x, left y, right x, right y) in
+// steps of 256. Every PC, the owner's too, gives the core these rounded values, so all see the same.
+constexpr unsigned Ports = 4;
+struct Line { uint16_t pad[Ports]; uint8_t epoch; uint8_t spare; int8_t stick[Ports][4]; };
 struct Check { int64_t frame; uint64_t hash; uint32_t epoch; uint32_t spare; };
 
 struct Block {
@@ -76,6 +79,22 @@ inline uint64_t HashBytes(const uint8_t* data, size_t size) { // FNV-1a over 8-b
     for (; i + 8 <= size; i += 8) { uint64_t word; memcpy(&word, data + i, 8); hash = (hash ^ word) * 1099511628211ull; }
     for (; i < size; ++i) hash = (hash ^ data[i]) * 1099511628211ull;
     return hash;
+}
+// The core options every PC uses in a netplay game where the core's own default will not do; any other option is the
+// core's default. The N64 core draws with the graphics card by default: angrylion draws on the processor, the same on
+// every PC, and needs a low-level RSP; its highest sync level keeps the drawing threads from racing the game's own
+// reads of its picture.
+inline const char* NetplayOption(const char* key) {
+    static const char* const forced[][2] = {
+        {"mupen64plus-rdp-plugin", "angrylion"},
+        {"mupen64plus-rsp-plugin", "cxd4"},
+        {"mupen64plus-angrylion-sync", "High"},
+        {"parallel-n64-gfxplugin", "angrylion"},
+        {"parallel-n64-rspplugin", "cxd4"},
+        {"parallel-n64-angrylion-sync", "High"},
+    };
+    for (const auto& option : forced) if (key && !strcmp(option[0], key)) return option[1];
+    return nullptr;
 }
 // What two PCs compare: the game's work RAM when the core shows it, else its whole saved state. Some cores save more
 // than the game: mGBA's sound timers come out different after a loaded state while the game is in step

@@ -1,11 +1,12 @@
 // True netplay: what our mod does on each side, with the network left out (the caller gives a send function and
 // hands in what arrives). Messages must arrive complete and in order; a send may be refused and is tried again.
-//   'S' a piece of the owner's saved state  [epoch u32][frame u32][total u32][offset u32] + bytes
-//   'L' lines (the buttons of some frames)  [epoch u32][first frame u32][count u8] + count x [pad0 u16][pad1 u16]
+//   'S' a piece of the owner's saved state, packed with miniz  [epoch u32][frame u32][total u32][offset u32] + bytes
+//   'L' lines (the controls of some frames)  [epoch u32][first frame u32][count u8] + count x [pad u16 x 4][stick i8 x 16]
 //   'C' the owner's state hash at a frame   [epoch u32][frame u32][hash u64]
 //   'R' guest to owner: send me a fresh state
 #pragma once
 #include "netplay_block.h"
+#include "miniz.h"
 #include <cstring>
 #include <deque>
 #include <map>
@@ -19,6 +20,8 @@ template <class T> void Put(Bytes& out, T value) { const auto* p = reinterpret_c
 template <class T> T Get(std::span<const uint8_t> in, size_t at) { T value; std::memcpy(&value, in.data() + at, sizeof(T)); return value; }
 }
 constexpr size_t StatePiece = 2000; // with our headers, under the 2 KiB the mod sends at once
+constexpr size_t LineBytes = 24, LinesAtOnce = 80; // 10 + 80 x 24 bytes: under 2 KiB too
+static_assert(LineBytes == sizeof(Line::pad) + sizeof(Line::stick));
 constexpr int64_t StateFresh = 300; // a saved state this many frames old still serves a new player (replayed in about 2 s)
 
 class OwnerSide {
@@ -40,7 +43,10 @@ public:
         if (asked && block->stateDone.load() != done) {
             done = block->stateDone.load(); asked = false;
             if (block->stateSize && block->stateSize <= StateMax && block->stateEpoch == epoch) {
-                state.assign(block->state, block->state + block->stateSize);
+                // shortcut: packed here, on the mod's tick: about 0.1 s once per join for an N64 state (16.8 MB to 1.5 MB).
+                mz_ulong packed = mz_compressBound(block->stateSize);
+                state.resize(packed);
+                if (mz_compress2(state.data(), &packed, block->state, block->stateSize, 1) == MZ_OK) state.resize(packed); else state.clear();
                 stateFrame = block->stateFrame;
             } // else the game changed meanwhile: asked again below
         }
@@ -75,10 +81,11 @@ public:
                 wire::Put(message, epoch); wire::Put(message, static_cast<uint32_t>(guest.next));
                 message.push_back(0);
                 int64_t frame = guest.next;
-                for (; frame < head && frame - guest.next < 200; ++frame) {
+                for (; frame < head && frame - guest.next < static_cast<int64_t>(LinesAtOnce); ++frame) {
                     const Line line = block->lines[frame % LineCount];
                     if (line.epoch != static_cast<uint8_t>(epoch)) break; // the game just changed; the next pass sees the new epoch
-                    wire::Put(message, line.pad[0]); wire::Put(message, line.pad[1]);
+                    for (const uint16_t pad : line.pad) wire::Put(message, pad);
+                    message.insert(message.end(), &line.stick[0][0], &line.stick[0][0] + sizeof line.stick);
                 }
                 if (frame == guest.next) break;
                 message[9] = static_cast<uint8_t>(frame - guest.next);
@@ -129,7 +136,7 @@ public:
             }
             incoming.insert(incoming.end(), message.begin() + 17, message.end());
             ready = incoming.size() == inTotal;
-        } else if (message[0] == 'L' && message.size() >= 10 && message.size() == 10 + size_t(message[9]) * 4) {
+        } else if (message[0] == 'L' && message.size() >= 10 && message.size() == 10 + size_t(message[9]) * LineBytes) {
             if (!incoming.empty() && !ready) { incoming.clear(); want = true; } // lines never follow half a state: its rest was lost
             if (lines.size() >= 4000) { lines.clear(); want = true; } // the game here stood still for minutes
             lines.emplace_back(message.begin(), message.end());
@@ -147,8 +154,11 @@ public:
         }
         if (ready) {
             if (block->stateAsk.load()) return;
-            std::memcpy(block->state, incoming.data(), incoming.size());
-            block->stateSize = static_cast<uint32_t>(incoming.size()); block->stateFrame = inFrame; block->stateEpoch = inEpoch;
+            mz_ulong size = StateMax;
+            if (mz_uncompress(block->state, &size, incoming.data(), static_cast<mz_ulong>(incoming.size())) != MZ_OK) {
+                incoming.clear(); ready = false; want = true; return; // damaged or too big: ask for another
+            }
+            block->stateSize = static_cast<uint32_t>(size); block->stateFrame = inFrame; block->stateEpoch = inEpoch;
             done = block->stateDone.load(); block->stateAsk.store(1);
             loading = true; ready = false; incoming.clear();
             return;
@@ -165,7 +175,11 @@ public:
                     if (frame < head) continue; // written on an earlier pass
                     if (frame > head) { want = true; break; } // a gap: cannot happen on an ordered link
                     if (frame - block->frame.load() >= LineCount - 1) { full = true; break; } // the game here is not running
-                    block->lines[frame % LineCount] = {{wire::Get<uint16_t>(message, 10 + size_t(i) * 4), wire::Get<uint16_t>(message, 12 + size_t(i) * 4)}, static_cast<uint8_t>(epoch), 0};
+                    const size_t at = 10 + size_t(i) * LineBytes;
+                    Line line{{}, static_cast<uint8_t>(epoch), 0};
+                    for (unsigned port = 0; port < Ports; ++port) line.pad[port] = wire::Get<uint16_t>(message, at + port * 2);
+                    std::memcpy(line.stick, message.data() + at + sizeof line.pad, sizeof line.stick);
+                    block->lines[frame % LineCount] = line;
                     block->head.store(frame + 1);
                 }
             } // else: lines of a game state this player never loaded

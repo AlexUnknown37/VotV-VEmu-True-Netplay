@@ -135,9 +135,14 @@ std::string Unfit(const fs::path& core) {
     // gambatte skips frames by counters that are not in its saved state, so a game loaded from the owner's state goes
     // another way ("netplay-test replay", Link's Awakening DX).
     // shortcut: a list of the cores measured; add any other core that fails netplay-test replay.
-    if (Lower(Utf8(core.filename())) == "gambatte_libretro.dll") return "its core (gambatte) does not play a loaded game the same on two PCs";
+    const std::string name = Lower(Utf8(core.filename()));
+    if (name == "gambatte_libretro.dll") return "its core (gambatte) does not play a loaded game the same on two PCs";
     const std::string info = Info(core);
-    if (InfoValue(info, "hw_render") == "true") return "its core draws with the graphics card";
+    // parallel_n64 can also draw in software (angrylion), which the wrapper picks for it (NetplayOption). The buildbot's
+    // mupen64plus_next has no angrylion compiled in: picking it there calls a null function.
+    if (InfoValue(info, "hw_render") == "true" && name != "parallel_n64_libretro.dll")
+        return name.starts_with("mupen64plus_next") ? "its core draws with the graphics card (parallel_n64 can play N64 games in true netplay)"
+                                                    : "its core draws with the graphics card";
     if (InfoValue(info, "savestate_features") == "null") return "its core cannot save the game's state";
     return {};
 }
@@ -343,9 +348,14 @@ void Tick() {
     if (guests && now - ownerLogged >= std::chrono::seconds(10)) { // a line every 10 s: do the guest's buttons arrive in my game?
         ownerLogged = now;
         const int64_t head = ownerBlock->head.load();
-        int down = 0;
-        for (int64_t frame = std::max<int64_t>(0, head - 600); frame < head; ++frame) down += ownerBlock->lines[frame % LineCount].pad[1] != 0;
-        Log("netplay: my game is at frame " + std::to_string(head) + "; player 2 held a button in " + std::to_string(down) + " of the last 600 frames");
+        int down = 0, moved = 0;
+        for (int64_t frame = std::max<int64_t>(0, head - 600); frame < head; ++frame) {
+            const Line& line = ownerBlock->lines[frame % LineCount];
+            down += line.pad[1] != 0;
+            moved += line.stick[1][0] != 0 || line.stick[1][1] != 0 || line.stick[1][2] != 0 || line.stick[1][3] != 0;
+        }
+        Log("netplay: my game is at frame " + std::to_string(head) + "; player 2 held a button in " + std::to_string(down)
+            + " and moved a stick in " + std::to_string(moved) + " of the last 600 frames");
     }
     Say(ownerLine, !wanted ? std::string()
         : myRom.empty() ? "Start a console game to use true netplay."
