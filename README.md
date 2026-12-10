@@ -6,7 +6,7 @@ Without this mod, Folder Sync already lets everyone watch a console game as a li
 
 Tested systems: SNES, NES, PC Engine, Game Boy, Game Boy Color, Game Boy Advance and Nintendo 64 (`parallel_n64`, in software). The list with each core: [packaging/netplay/README.md](packaging/netplay/README.md).
 
-This mod does nothing by itself. It is an add-on for the **VotV Folder Sync** mod, which runs on the **Multivoid** co-op mod; Folder Sync finds this one, loads it and lends it its connection, TV picture and sound. What it does for players, its limits and how to install it: [packaging/netplay/README.md](packaging/netplay/README.md). Changes: [packaging/netplay/CHANGELOG.md](packaging/netplay/CHANGELOG.md).
+This mod does nothing by itself. It is an add-on for the **VotV Folder Sync** mod, which runs on the **Multivoid** co-op mod; Folder Sync finds this one, loads it and lends it its connection, TV picture and sound. What it does for players, its limits and how to install it: [packaging/netplay/README.md](packaging/netplay/README.md). Changes: [packaging/netplay/CHANGELOG.md](packaging/netplay/CHANGELOG.md). Full rules, limits and inner workings: [packaging/netplay/DETAILS.md](packaging/netplay/DETAILS.md).
 
 ## Default keys
 
