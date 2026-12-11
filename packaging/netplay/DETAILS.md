@@ -21,7 +21,7 @@ Other cores are tried: if the two games ever differ three times, everyone goes b
 
 ## What you need
 
-- **VotV Folder Sync 0.5.0 test 2**, installed and working. Both mods must come from the same release: if one is newer, Folder Sync writes "update both mods" to its log and plays through the video.
+- **VotV Folder Sync 0.5.0 test 3** (or test 2), installed and working. If the two mods' interface versions do not match, Folder Sync writes "update both mods" to its log and plays through the video.
 - **VEmu 1.1.1** with the core for the game's system. VEmu 0.9.9 worked with earlier builds and was not tested again.
 - **The same core file** on both PCs: the same build, in VEmu's `cores` folder under the same name. Get it from the same place (the libretro buildbot, or let Folder Sync's Emulation option copy the host's). A different build is refused and that player stays on the video.
 - **The same game file** on both PCs. Folder Sync's ROM offer can send it.

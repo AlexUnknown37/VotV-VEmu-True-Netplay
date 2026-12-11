@@ -1,12 +1,12 @@
-# VotV True Netplay 0.1.0 test 1 (beta)
+# VotV True Netplay 0.1.0 test 2 (beta)
 
-An add-on for **VotV Folder Sync 0.5.0 test 2**. When you play along at a friend's VEmu console and have the same game, the game runs **on your own PC** and only the button presses travel. The picture is sharp and smooth (60 pictures a second instead of about 25), and a slow connection is enough.
+An add-on for **VotV Folder Sync 0.5.0 test 3**. When you play along at a friend's VEmu console and have the same game, the game runs **on your own PC** and only the button presses travel. The picture is sharp and smooth (60 pictures a second instead of about 25), and a slow connection is enough.
 
 Without this mod, Folder Sync still lets you watch a friend's console game and play along through a live video. Players with and without this mod can share one console.
 
 ## You need
 
-- **VotV Folder Sync 0.5.0 test 2**, installed and working. Both mods must come from the same release.
+- **VotV Folder Sync 0.5.0 test 3** (or test 2), installed and working.
 - **VEmu 1.1.1** with the core for the game's console.
 - **The same game file and the same core file** as the console's owner. Folder Sync can send you both: the ROM offer for the game, and **Enable Emulation** in its F8 menu for the host's cores.
 - Only the players who want true netplay need this mod.

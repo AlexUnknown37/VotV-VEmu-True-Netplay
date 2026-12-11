@@ -1,5 +1,9 @@
 # Changes
 
+## 0.1.0 — test 2
+
+- **Verified with SmartTV+ (`Moddy-SmartTV_Beta` 1.1.0).** Tested alongside Folder Sync 0.5.0 test 3, VEmu 1.1.1 and ReFusion 1.0.1 in the two-game lab: 17 of 17 checks passed (80 once-a-second comparisons equal, 0 repairs, 0 sound gaps, guest buttons and stick delivered in both true netplay and video fallback). No protocol or binary changes from test 1; compatible with Folder Sync 0.5.0 test 2 and test 3.
+
 ## 0.1.0 — test 1
 
 The first build of true netplay as a mod of its own. Until now it was part of VotV Folder Sync 0.5.0 test 2 (never released); how it came to be and what was tested then is in that mod's change list.
