@@ -1,17 +1,54 @@
-# VotV True Netplay 0.1.0 test 3 (beta)
+# VotV True Netplay 0.2.0 test 1 (beta)
 
-An add-on for **VotV Folder Sync 0.5.0 test 4**. When you play along at a friend's VEmu console and have the same game, the game runs **on your own PC** and only the button presses travel. The picture is sharp and smooth (60 pictures a second instead of about 25), and a slow connection is enough.
+Multiplayer VEmu console support for **Voices of the Void 0.9.0n** over stock **Multivoid**:
 
-Without this mod, Folder Sync still lets you watch a friend's console game and play along through a live video. Players with and without this mod can share one console.
+- **Live console streaming:** walk up to a TV plugged into a friend's VEmu console to watch and hear their game live (H.264 video + Opus audio). No ROM needed to watch.
+- **Play along (P2–P4):** take a controller with **F9** using your own VEmu keymaps and XInput/Steam Input gamepad.
+- **True Netplay:** when you have the same game, core, and BIOS/system files as the console's owner, your PC runs the game itself at full speed (60 fps) and only button presses travel.
+- **Standalone OR paired:** works completely **standalone** (with just unreal-shimloader, Multivoid, and VEmu), or **automatically pairs** with **VotV Folder Sync 0.6.0+** when both are installed — sharing a single Multivoid hook, a single F8 menu, and automatic exact-file sync prompts for missing/mismatched cores, BIOS files, and ROMs.
 
 ## You need
 
-- **VotV Folder Sync 0.5.0 test 4**, installed and working. Both mods must come from the same release (interface version 3).
-- **VEmu 1.1.1** with the core for the game's console.
-- **The same game file, core file, and any BIOS/system files the owner uses** for that core. If anything is missing or differs, Folder Sync asks you in F8 to sync the exact file(s) (with backups if replacing) and retries once finished. Advanced users who know their files differ can tick **Force join: ignore file checks** in F8.
-- Only the players who want true netplay need this mod.
+- Voices of the Void **0.9.0n**, running in **DirectX 11**.
+- **Multivoid** b292 (b208 also works) with **unreal-shimloader**.
+- **VEmu 1.1.1** (needs ReFusion; in VEmu's settings set **RHI Mode** to 0 / D3D11).
+- **Optional (recommended):** **VotV Folder Sync 0.6.0+** for automatic Custom asset sync and one-click exact ROM/core/BIOS sync prompts in F8.
 
-## Which consoles
+## Install
+
+Close the game first.
+
+- **Gale or r2modman:** import this ZIP as a local mod. Keep unreal-shimloader, Multivoid, and VEmu turned on (plus VotV Folder Sync if you use it).
+- **By hand:** make a folder named `VotV-TrueNetplay` in your shimloader mod folder (in Gale: `shimloader/mod`) and copy everything from this ZIP's `mod` folder into it. You should end up with `VotV-TrueNetplay/dlls/main.dll`, `VotV-TrueNetplay/Scripts/main.lua`, `VotV-TrueNetplay/enabled.txt`, and `VotV-TrueNetplay/netplay/bsnes2014_balanced_libretro.dll`. (If updating from 0.1.0, delete any old `netplay/true-netplay.dll`.)
+
+To check how it started:
+- **Paired with Folder Sync:** `%LOCALAPPDATA%\VotV\FolderSync\addon.log` says `Paired with VotV Folder Sync`.
+- **Standalone:** `%LOCALAPPDATA%\VotV\VEmuNetplay\netplay.log` says `VotV True Netplay 0.2.0 starting in standalone mode`.
+
+## Default keys
+
+| Key | What it does |
+|---|---|
+| **F8** | Opens and closes the settings menu (shared with Folder Sync when paired, or True Netplay's own menu when standalone). |
+| **F9** | At a TV showing a friend's console game: take a controller. Press again to give it back. |
+
+Change keys and your gamepad choice in **F8 > Keys** (combinations such as Ctrl+F8 work too). When standalone, keys are stored in `%LOCALAPPDATA%\VotV\VEmuNetplay\keys.json` (when paired, in `FolderSync\keys.json`). While this mod is on, F8 no longer resets a VEmu game.
+
+## How to use it
+
+- **Watch:** walk up to the TV a friend's VEmu console is plugged into. You see and hear their game. You don't need to have the game.
+- **Play along:** the owner ticks **Let other players join my game as player 2 to 4** in F8. At the TV press **F9** to take a controller (player 2, then 3, then 4). You can't walk while holding a controller.
+- **Your controls** are the ones you set in your own VEmu for that console (VEmu's F9 menu > Controls). Pick your gamepad in **F8 > Keys**. Without a VEmu keymap, defaults are:
+  - arrows = D-pad, Z X A S = B A Y X, Q W = L R, D C = L2 R2, Enter = Start, Right Shift = Select;
+  - N64: arrows = D-pad, W A S D = control stick, Left Shift = Z, Enter = Start.
+- **True Netplay:** the console's owner ticks **True netplay** in F8. The game reloads once (about 8 seconds) and carries on where it was. Anyone holding a controller presses F9 again. If you have the exact same game, core, and BIOS/system files, your PC takes over running the game locally.
+  - **Paired with Folder Sync:** if any core, BIOS, or ROM file is missing or differs, F8 offers one-click **Sync exact file** prompts (with backups) and retries automatically.
+  - **Standalone:** if files are missing or differ, F8 names what is missing and stays on the live video stream. You can place the matching files manually (or install VotV Folder Sync to sync them).
+  - **Advanced users:** tick **Force join: ignore file checks (Advanced User - may desync)** in F8 to skip hash checks and match ROMs by filename/stem.
+
+## Which consoles (True Netplay)
+
+Live video streaming and P2–P4 play work on VEmu consoles in general. True Netplay local execution supports:
 
 | Console | Core | |
 |---|---|---|
@@ -23,40 +60,24 @@ Without this mod, Folder Sync still lets you watch a friend's console game and p
 | Game Boy, Game Boy Color | `gambatte` | doesn't work: played through the video |
 | Nintendo 64 | `mupen64plus_next` | doesn't work: use `parallel_n64` |
 
-Other cores are tried. If one doesn't work, F8 says why and everyone plays through the video.
+Other cores are tried automatically. If one doesn't work, F8 says why and everyone plays through the live video.
 
-## Install
+## Steam Deck, Linux, and Windows N
 
-Install Folder Sync first, and close the game.
+- **No video on the TV, only sound:** Steam Deck, Linux (Proton), and Windows N lack a usable Windows H.264 codec. Download `openh264-2.7.0-win64.dll.bz2` from `ciscobinary.openh264.org`, unpack it, and put `openh264-2.7.0-win64.dll` in `%LOCALAPPDATA%\VotV\VEmuNetplay` (or `%LOCALAPPDATA%\VotV\FolderSync` — both are checked). It is not in this ZIP because Cisco's licence only covers copies each player downloads from Cisco. *OpenH264 Video Codec provided by Cisco Systems, Inc.*
 
-- **Gale or r2modman:** import this ZIP as a local mod. Keep Folder Sync, VEmu, unreal-shimloader and Multivoid turned on.
-- **By hand:** make a folder named `VotV-TrueNetplay` next to Folder Sync's folder (in Gale: `shimloader/mod`), not inside it, and copy everything from this ZIP's `mod` folder into it. You should end up with `VotV-TrueNetplay/netplay/true-netplay.dll` and `VotV-TrueNetplay/netplay/bsnes2014_balanced_libretro.dll`.
+## Known limits & SmartTV+
 
-To check that it loaded: Folder Sync's log (`%LOCALAPPDATA%\VotV\FolderSync\addon.log`) says `True netplay mod loaded`.
-
-## How to use it
-
-- **The console's owner** ticks **True netplay** in F8. The game reloads once (about 8 seconds) and carries on where it was. Anyone holding a controller presses F9 again.
-- **Other players** press **F9** at the TV as usual. With the same game and core, your PC takes over running the game by itself: a few seconds, or 15 to 25 seconds for the N64. Give the controller back and you are on the video again.
-- To keep playing through the video instead, untick **Run the game on my own PC when I play along** in F8.
-- If the two games ever get out of step, the owner's game is copied over again. If it keeps happening, that player goes back to the video.
-
-**Controls** are the same as in Folder Sync: you play with your own VEmu controls for that console, and pick your gamepad in F8 > Keys.
-
-## Good to know
-
-- While true netplay is on, the core uses its default settings on every PC (the N64 runs in software). Your own VEmu settings for that core come back when you untick it and start the game again.
-- Turbo buttons built into a core do nothing during true netplay.
-- With another player in your game, VEmu's rewind goes back in one-second steps.
+- **SmartTV+ (1.1.0):** console streaming works on vanilla TVs (including TVs playing a SmartTV+ channel — this mod tags the TV `VEmu.AVInput` while watching and restores the channel when you walk away). SmartTV+'s phone and projector props are not synced by Multivoid, so other players cannot watch a console plugged into them (F8 tells you when this happens).
+- While true netplay is on, the core uses its default settings on every PC (N64 runs in software). Turbo buttons built into a core do nothing during true netplay, and VEmu's rewind steps back one second at a time.
 - The F8 switches are off again after you quit the game.
-- A guest's analog sticks need Folder Sync 0.5.0 test 2 or newer on the guest's PC.
 
 ## Uninstall
 
-Close the game and remove this mod's folder. Folder Sync carries on without it.
+Close the game and remove this mod's folder. Folder Sync (if installed) carries on without it.
 
 What changed in each version: `CHANGELOG.md`.
 
 ## Credits
 
-Built with AI assistance (Anthropic Claude). Uses miniz, nlohmann/json and the libretro interface header; see `licenses/`. No game files, emulator cores or ROMs are included.
+Built with AI assistance (Anthropic Claude, OpenAI Codex, and Google Gemini). Uses Dear ImGui, MinHook, Opus, miniz, nlohmann/json, the libretro interface header, the public GameNetworkingSockets interface headers, and the OpenH264 interface headers (the OpenH264 library itself is not included). Multivoid and unreal-shimloader provide the existing game/network and loader environment. See LICENSE and licenses/ for notices. No game files, emulator cores, ROMs or replacement Multivoid DLL are included.

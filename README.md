@@ -1,23 +1,22 @@
 # VotV True Netplay
 
-True netplay for **VEmu**'s console games in **Voices of the Void** co-op. A friend who plays along at your console runs the game on their own PC and only the button presses travel, instead of watching a video of yours.
+Multiplayer **VEmu** console support for **Voices of the Void 0.9.0n** over stock **Multivoid** (0.9.292 / 0.9.208):
 
-Without this mod, Folder Sync already lets everyone watch a console game as a live video on the TV and join it as player 2 to 4 (F9 takes a controller; the game runs on the owner's PC). This mod adds the other way: a player who has the same game and core runs it on their own PC. Players with and without it can share one console.
+- **Live console streaming:** walk up to a TV plugged into a friend's VEmu console to watch and hear their game live (H.264 video + Opus audio). No ROM needed to watch.
+- **Play along (P2–P4):** press **F9** at the TV to take a controller (keyboard or gamepad, using your own VEmu keymaps).
+- **True Netplay:** when you have the same game, core, and BIOS/system files as the console's owner, your PC runs the game locally at full speed (60 fps) and only button presses travel.
+- **Works standalone OR paired with VotV Folder Sync:** install it completely **standalone** (with just `unreal-shimloader`, Multivoid, and VEmu), or alongside **VotV Folder Sync 0.6.0+** ([VotV-MP-Custom-Folder-Sync](https://github.com/AlexUnknown37/VotV-MP-Custom-Folder-Sync)) for automatic pairing — sharing one Multivoid hook, one F8 menu, and one-click exact ROM/core/BIOS sync prompts. Standalone and paired players can cross-play consoles in the same session.
 
-Tested systems: SNES, NES, PC Engine, Game Boy, Game Boy Color, Game Boy Advance and Nintendo 64 (`parallel_n64`, in software). The list with each core: [packaging/netplay/README.md](packaging/netplay/README.md).
-
-This mod does nothing by itself. It is an add-on for **VotV Folder Sync** (0.5.0 test 4, interface version 3), which runs on the **Multivoid** co-op mod; Folder Sync finds this one, loads it and lends it its connection, TV picture and sound. Before starting, True Netplay verifies the exact core, BIOS/system files and ROM against the console's owner (isolating the guest's `system` folder so stray BIOS files cannot desync) and asks Folder Sync to prompt you in F8 if anything needs syncing; advanced users can bypass file checks with **Force join: ignore file checks** in F8. What it does for players, its limits and how to install it: [packaging/netplay/README.md](packaging/netplay/README.md). Changes: [packaging/netplay/CHANGELOG.md](packaging/netplay/CHANGELOG.md). Full rules, limits and inner workings: [packaging/netplay/DETAILS.md](packaging/netplay/DETAILS.md).
+Tested True Netplay systems: SNES, NES, PC Engine, Game Boy, Game Boy Color, Game Boy Advance and Nintendo 64 (`parallel_n64`, in software). The full compatibility table and install guide: [packaging/netplay/README.md](packaging/netplay/README.md). Changes: [packaging/netplay/CHANGELOG.md](packaging/netplay/CHANGELOG.md). Full rules, limits and inner workings: [packaging/netplay/DETAILS.md](packaging/netplay/DETAILS.md).
 
 ## Default keys
 
-This mod adds no keys of its own; it uses Folder Sync's.
-
 | Key | What it does |
 |---|---|
-| **F8** | Folder Sync's menu. The console's owner ticks **True netplay: a player who has this game runs it on their own PC** there; a player who plays along keeps **Run the game on my own PC when I play along** ticked. |
-| **F9** | At the TV: takes a controller (player 2 to 4), F9 again gives it back. With the same game file, your own PC then runs the game. |
+| **F8** | Opens and closes the settings menu (shared with Folder Sync when paired, or True Netplay's own menu when standalone). |
+| **F9** | At the TV: takes a controller (player 2 to 4), F9 again gives it back. With the same game, core, and BIOS files, your own PC runs the game locally. |
 
-Both keys can be changed in Folder Sync's F8 > **Keys**. **The owner** plays with VEmu's own controls. **A guest** plays with the controls they set in their own VEmu for that kind of console (VEmu's F9 menu > Controls, in VEmu's `keymaps` folder), on the gamepad picked in F8 > Keys > **Controller when you play along at a console** (any, 1 to 4, or keyboard only; Xbox-type pads). Analog sticks need Folder Sync 0.5.0 test 2 or newer. When their VEmu has no layout for that console, Folder Sync uses these (RetroPad names, as VEmu shows them):
+Both keys and your gamepad choice (`Any gamepad`, `Gamepad 1` to `4`, or `Keyboard only`; Xbox-style XInput pads or Steam Input) can be changed in **F8 > Keys**. **The owner** plays with VEmu's own controls. **A guest** plays with the controls set in their own VEmu for that console (VEmu's F9 menu > Controls, in VEmu's `keymaps` folder). Without a layout for that console, the mod uses these RetroPad defaults:
 
 | Most consoles | Keyboard | Gamepad |
 |---|---|---|
@@ -41,32 +40,34 @@ Both keys can be changed in Folder Sync's F8 > **Keys**. **The owner** plays wit
 
 ## Layout
 
-- `native/netplay/mod.cpp`: the mod's DLL (`true-netplay.dll`). The session rules and the guest's emulator.
-- `native/netplay/wrapper.cpp`: `bsnes2014_balanced_libretro.dll`, a small core file. It is not an emulator. VEmu loads it in place of the player's real core (bsnes, fceumm, mgba...) and it passes everything on to that core, noting each frame's controls. For other cores the mod copies it under that core's name.
-- `native/netplay/session.h`, `runner.h`, `rom.h`, `netplay_block.h`: the netplay session, the guest's emulator loop, game files, and the memory shared with the wrapper.
-- `native/netplay/netplay_api.h`: the only line to Folder Sync: plain C tables, version-checked. Folder Sync carries a copy; the two `Version`s must match.
-- `native/netplay/test.cpp`: `netplay-test.exe`. `netplay-test connect <true-netplay.dll>` checks the DLL without the game; `netplay-test run <wrapper> <core> <rom> <system dir> 10000 runner <rom>` plays an owner and a guest side by side and compares them; `netplay-test replay <core> <rom> <system dir>` checks that a core plays a loaded state on the same way.
-- `native/include/nlohmann`: nlohmann/json (MIT). `tools/core-step-test/libretro.h`: the libretro API header (MIT).
+- `native/netplay/mod_entry.cpp`, `emu_core.cpp`, `emu_bridge.cpp`, `standalone_net.cpp`, `standalone_overlay.cpp`, `vemu_guard.cpp`, `media_*.cpp`, `mod.cpp`: the unified UE4SS mod DLL (`dlls/main.dll`), exporting `start_mod`, `uninstall_mod`, and `netplay_connect`. Automatically discovers Folder Sync's `folder_sync_host_connect` export when installed, or starts its own Multivoid GNS hook and DX11/ImGui overlay when standalone.
+- `native/lua/VotV-TrueNetplay/Scripts/main.lua`: the game-side UE4SS Lua script (console detection, TV render targets, SmartTV+ `VEmu.AVInput` tagging, cartridge reload).
+- `native/netplay/wrapper.cpp`: `netplay/bsnes2014_balanced_libretro.dll`, a small wrapper core (not an emulator) that VEmu loads in place of the real core during True Netplay.
+- `native/netplay/session.h`, `runner.h`, `rom.h`, `options.h`, `netplay_block.h`, `netplay_api.h`: the netplay session, isolated guest runner, ROM/BIOS verification, and shared memory block.
+- `native/include/folder_sync/`: shared wire envelope (`addon_wire.h`), VEmu keymap reader (`keymap.h`), and host/plugin pairing ABI + shared UI (`emu_host_api.h`, `emu_ui.h`).
+- `native/netplay/test.cpp`: `netplay-test.exe`. `netplay-test connect <main.dll>` checks the DLL without the game; `netplay-test run <wrapper> <core> <rom> <system dir> 10000 runner <rom>` plays an owner and guest side by side.
+- `native/include/nlohmann`, `native/third_party/openh264`, `tools/core-step-test/libretro.h`: header-only dependencies (Cisco's OpenH264 DLL itself is never shipped).
 
 ## Build
 
-Windows, Visual Studio 2022 or newer, CMake 3.20 or newer. miniz comes from a Multivoid checkout (no submodules needed):
+Windows, Visual Studio 2022 or newer, CMake 3.20 or newer. MinHook, Dear ImGui, Opus, GameNetworkingSockets headers, and miniz come from a Multivoid checkout:
 
 ```
 git clone https://github.com/VOTV-MP/Multivoid work/Multivoid
 git -C work/Multivoid checkout a9ae81c
+git -C work/Multivoid submodule update --init src/votv-coop/third_party/minhook src/votv-coop/third_party/imgui src/votv-coop/third_party/opus src/votv-coop/third_party/GameNetworkingSockets
 
 cmake -S native/netplay -B build/netplay -A x64
 cmake --build build/netplay --config Release
-build\netplay\Release\netplay-test.exe connect "$PWD\build\netplay\Release\true-netplay.dll"
+build\netplay\Release\netplay-test.exe connect "$PWD\build\netplay\Release\main.dll"
 ```
 
 (PowerShell. `connect` needs the DLL's full path.)
 
 With Multivoid somewhere else, add `-DMULTIVOID_DEPS=<Multivoid>/src/votv-coop/third_party`.
 
-The mod manager ZIP holds `manifest.json`, `README.md`, `CHANGELOG.md`, `LICENSE` and `icon.png` at the top, and under `mod/`: `netplay/true-netplay.dll`, `netplay/bsnes2014_balanced_libretro.dll` and the third-party licences.
+The mod manager ZIP holds `manifest.json`, `README.md`, `CHANGELOG.md`, `LICENSE` and `icon.png` at the top, and under `mod/`: `dlls/main.dll`, `Scripts/main.lua`, `enabled.txt`, `netplay/bsnes2014_balanced_libretro.dll`, and the third-party licences.
 
-Not in this repository: game files, emulator cores, ROMs, BIOS or coprocessor files. Each player's own VEmu supplies the core and the games.
+Not in this repository: game files, Multivoid's DLLs, emulator cores, ROMs, BIOS/coprocessor files, or Cisco's OpenH264 binary. Each player's own VEmu supplies the cores and games.
 
-Built with AI assistance (Anthropic Claude).
+Built with AI assistance (Anthropic Claude, OpenAI Codex, and Google Gemini).

@@ -1,5 +1,14 @@
 # Changes
 
+## 0.2.0 — test 1
+
+- **Standalone UE4SS mod + automatic pairing with VotV Folder Sync 0.6.0+:**
+  - **Now owns all VEmu multiplayer:** live H.264/OpenH264 video + Opus audio streaming, P2–P4 controls with VEmu keymaps & XInput/Steam Input gamepad picker, VEmu crash/port guards, VEmu Lua (`Scripts/main.lua`), and in-process True Netplay (exact core/BIOS/ROM verification, isolated guest `system` staging, and Advanced **Force join: ignore file checks** toggle). Ships as a normal UE4SS mod (`mod/dlls/main.dll`, `mod/Scripts/main.lua`, `mod/enabled.txt`, `mod/netplay/bsnes2014_balanced_libretro.dll`).
+  - **Works standalone OR paired:** runs completely standalone over stock Multivoid (`b208`/`b292`) with its own DX11/ImGui F8/F9 menu (`%LOCALAPPDATA%\VotV\VEmuNetplay\keys.json`), OR automatically discovers and pairs with **VotV Folder Sync 0.6.0+** regardless of mod load order to share one Multivoid hook, one F8 menu, and one-click exact ROM/core/BIOS sync prompts.
+  - **Mixed-install cross-play:** standalone True Netplay speaks the same `addon_wire` envelope and signals `{"op":"caps","sync":false}` so paired Folder Sync hosts cleanly skip file sync while cross-playing consoles.
+  - **Duplicate-mod protection:** detects if **VEmu MP Video Streaming** is also installed, lets it stand down cleanly, logs a warning, and displays a clear notice in F8 that True Netplay already includes VEmu video streaming.
+  - Verified with **11/11** `netplay-test connect` checks on `dlls/main.dll`, live two-game **standalone** lab run (**17/17 PASS**, 3,003 frames, 50/50 state checks equal, 0 repairs, ~48–50 TV paints/s), **paired** lab run (3,001 frames, 50/50 checks equal, 0 repairs), **mixed** paired-host ↔ standalone-client cross-play (2,844 frames, 47/47 checks equal, 0 repairs), and duplicate-mod guard verification.
+
 ## 0.1.0 — test 3
 
 - **Exact BIOS/firmware verification, isolated guest `system` directory, and "ask to sync" prompts (interface version 3 — update Folder Sync to 0.5.0 test 4 together):**

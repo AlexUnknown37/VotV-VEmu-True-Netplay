@@ -1,8 +1,8 @@
 {
   "name": "VotVTrueNetplay",
-  "version_number": "0.1.0",
+  "version_number": "0.2.0",
   "website_url": "",
-  "description": "Test build, add-on for VotV Folder Sync: with VEmu, a friend who has the same game (SNES, NES, Game Boy, GBA, PC Engine, N64) runs it on their own PC and only the buttons travel. Needs VotV Folder Sync 0.5.0 test 4.",
+  "description": "Test build: watch and play VEmu console games together over stock Multivoid (live H.264/Opus streaming, P2-P4 controls, and True Netplay). Works standalone or automatically paired with VotV Folder Sync. Press F8.",
   "dependencies": [
     "Thunderstore-unreal_shimloader-1.1.7",
     "Pelmentor-Multivoid-0.9.292"

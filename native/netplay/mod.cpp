@@ -410,8 +410,12 @@ void Start(int from, const Offer& wanted) {
 
 void Init() {
     static wchar_t path[32768]; HMODULE own{};
-    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&Init), &own) && GetModuleFileNameW(own, path, 32768))
-        wrapperFile = fs::path(path).parent_path() / coreName;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&Init), &own) && GetModuleFileNameW(own, path, 32768)) {
+        const fs::path here = fs::path(path).parent_path();
+        const fs::path beside = here.parent_path() / "netplay" / coreName;
+        std::error_code ec;
+        wrapperFile = fs::is_regular_file(beside, ec) ? beside : (here / coreName);
+    }
     // Made when the game starts, before VEmu loads any console: a console that comes up naming our wrapper finds
     // its real core in this block.
     ownerBlock = CreateBlock(BlockName(GetCurrentProcessId()));
