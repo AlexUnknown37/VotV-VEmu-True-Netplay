@@ -1,11 +1,16 @@
 # VotV True Netplay
 
-Multiplayer **VEmu** console support for **Voices of the Void 0.9.0n** over stock **Multivoid** (0.9.292 / 0.9.208):
+Full multiplayer **VEmu** console support for **Voices of the Void 0.9.0n** over stock **Multivoid** (0.9.292 / 0.9.208):
 
-- **Live console streaming:** walk up to a TV plugged into a friend's VEmu console to watch and hear their game live (H.264 video + Opus audio). No ROM needed to watch.
+- **Live console streaming (built in):** walk up to a TV plugged into a friend's VEmu console to watch and hear their game live (H.264 video + Opus audio). No ROM needed to watch.
 - **Play along (P2–P4):** press **F9** at the TV to take a controller (keyboard or gamepad, using your own VEmu keymaps).
-- **True Netplay:** when you have the same game, core, and BIOS/system files as the console's owner, your PC runs the game locally at full speed (60 fps) and only button presses travel.
-- **Works standalone OR paired with VotV Folder Sync:** install it completely **standalone** (with just `unreal-shimloader`, Multivoid, and VEmu), or alongside **VotV Folder Sync 0.6.0+** ([VotV-MP-Custom-Folder-Sync](https://github.com/AlexUnknown37/VotV-MP-Custom-Folder-Sync)) for automatic pairing — sharing one Multivoid hook, one F8 menu, and one-click exact ROM/core/BIOS sync prompts. Standalone and paired players can cross-play consoles in the same session.
+- **True Netplay (60 fps local execution):** when you have the same game, core, and BIOS/system files as the console's owner, your PC runs the game locally at full speed and only button presses travel.
+- **Works completely standalone OR paired:** install standalone with just `unreal-shimloader`, Multivoid, and VEmu, or pair with **[VotV Folder Sync](https://github.com/AlexUnknown37/VotV-MP-Custom-Folder-Sync)** (recommended).
+
+## Related Mods
+
+- **Recommended companion — [VotV Folder Sync](https://github.com/AlexUnknown37/VotV-MP-Custom-Folder-Sync) (0.6.0+):** automatically pairs with True Netplay regardless of load order so both mods share a single Multivoid hook, a single F8 menu, Custom/wall/TV/radio sync, and **one-click exact ROM, core, and BIOS/system sync prompts** (with backups) whenever a guest needs matching files for True Netplay.
+- **Only want live video streaming? — [VEmu MP Video Streaming](https://github.com/AlexUnknown37/VotV-VEmu-MP-Video-Streaming) (standalone):** if you only want live H.264/Opus video streaming and P2–P4 controls without local True Netplay execution, install the standalone **VEmu MP Video Streaming** mod instead. **VotV True Netplay already includes VEmu video streaming** — do not install both together (if both are installed by mistake, VEmu MP Video Streaming detects True Netplay, stands down cleanly with zero duplicate hooks, and True Netplay displays a reminder in F8). Players using either mod cross-play cleanly on the same console.
 
 Tested True Netplay systems: SNES, NES, PC Engine, Game Boy, Game Boy Color, Game Boy Advance and Nintendo 64 (`parallel_n64`, in software). The full compatibility table and install guide: [packaging/netplay/README.md](packaging/netplay/README.md). Changes: [packaging/netplay/CHANGELOG.md](packaging/netplay/CHANGELOG.md). Full rules, limits and inner workings: [packaging/netplay/DETAILS.md](packaging/netplay/DETAILS.md).
 
@@ -14,7 +19,7 @@ Tested True Netplay systems: SNES, NES, PC Engine, Game Boy, Game Boy Color, Gam
 | Key | What it does |
 |---|---|
 | **F8** | Opens and closes the settings menu (shared with Folder Sync when paired, or True Netplay's own menu when standalone). |
-| **F9** | At the TV: takes a controller (player 2 to 4), F9 again gives it back. With the same game, core, and BIOS files, your own PC runs the game locally. |
+| **F9** | At the TV: takes a controller (player 2 to 4), F9 again gives it back. With the same game, core, and BIOS files, your own PC then runs the game locally. |
 
 Both keys and your gamepad choice (`Any gamepad`, `Gamepad 1` to `4`, or `Keyboard only`; Xbox-style XInput pads or Steam Input) can be changed in **F8 > Keys**. **The owner** plays with VEmu's own controls. **A guest** plays with the controls set in their own VEmu for that console (VEmu's F9 menu > Controls, in VEmu's `keymaps` folder). Without a layout for that console, the mod uses these RetroPad defaults:
 
@@ -40,7 +45,7 @@ Both keys and your gamepad choice (`Any gamepad`, `Gamepad 1` to `4`, or `Keyboa
 
 ## Layout
 
-- `native/netplay/mod_entry.cpp`, `emu_core.cpp`, `emu_bridge.cpp`, `standalone_net.cpp`, `standalone_overlay.cpp`, `vemu_guard.cpp`, `media_*.cpp`, `mod.cpp`: the unified UE4SS mod DLL (`dlls/main.dll`), exporting `start_mod`, `uninstall_mod`, and `netplay_connect`. Automatically discovers Folder Sync's `folder_sync_host_connect` export when installed, or starts its own Multivoid GNS hook and DX11/ImGui overlay when standalone.
+- `native/netplay/mod_entry.cpp`, `emu_core.cpp`, `emu_bridge.cpp`, `standalone_net.cpp`, `standalone_overlay.cpp`, `vemu_guard.cpp`, `media_*.cpp`, `mod.cpp`: the unified UE4SS mod DLL (`dlls/main.dll`), exporting `start_mod`, `uninstall_mod`, `netplay_connect`, `votv_true_netplay_active`, and `votv_true_netplay_warn_duplicate`. Automatically discovers Folder Sync's `folder_sync_host_connect` export when installed, or starts its own Multivoid GNS hook and DX11/ImGui overlay when standalone.
 - `native/lua/VotV-TrueNetplay/Scripts/main.lua`: the game-side UE4SS Lua script (console detection, TV render targets, SmartTV+ `VEmu.AVInput` tagging, cartridge reload).
 - `native/netplay/wrapper.cpp`: `netplay/bsnes2014_balanced_libretro.dll`, a small wrapper core (not an emulator) that VEmu loads in place of the real core during True Netplay.
 - `native/netplay/session.h`, `runner.h`, `rom.h`, `options.h`, `netplay_block.h`, `netplay_api.h`: the netplay session, isolated guest runner, ROM/BIOS verification, and shared memory block.

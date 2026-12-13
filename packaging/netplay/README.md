@@ -1,18 +1,23 @@
 # VotV True Netplay 0.2.0 test 1 (beta)
 
-Multiplayer VEmu console support for **Voices of the Void 0.9.0n** over stock **Multivoid**:
+Full multiplayer **VEmu** console support for **Voices of the Void 0.9.0n** over stock **Multivoid**:
 
-- **Live console streaming:** walk up to a TV plugged into a friend's VEmu console to watch and hear their game live (H.264 video + Opus audio). No ROM needed to watch.
+- **Live console streaming (built in):** walk up to a TV plugged into a friend's VEmu console to watch and hear their game live (H.264 video + Opus audio). No ROM needed to watch.
 - **Play along (P2–P4):** take a controller with **F9** using your own VEmu keymaps and XInput/Steam Input gamepad.
-- **True Netplay:** when you have the same game, core, and BIOS/system files as the console's owner, your PC runs the game itself at full speed (60 fps) and only button presses travel.
-- **Standalone OR paired:** works completely **standalone** (with just unreal-shimloader, Multivoid, and VEmu), or **automatically pairs** with **VotV Folder Sync 0.6.0+** when both are installed — sharing a single Multivoid hook, a single F8 menu, and automatic exact-file sync prompts for missing/mismatched cores, BIOS files, and ROMs.
+- **True Netplay (60 fps local execution):** when you have the same game, core, and BIOS/system files as the console's owner, your PC runs the game itself at full speed and only button presses travel.
+- **Standalone OR paired:** works completely **standalone** (with just unreal-shimloader, Multivoid, and VEmu), or **automatically pairs** with **[VotV Folder Sync](https://github.com/AlexUnknown37/VotV-MP-Custom-Folder-Sync) 0.6.0+** (recommended).
+
+## Related Mods
+
+- **Recommended companion — [VotV Folder Sync](https://github.com/AlexUnknown37/VotV-MP-Custom-Folder-Sync) (0.6.0+):** automatically pairs with True Netplay so both share one Multivoid hook, one F8 menu, Custom asset/wall/TV/radio sync, and **one-click exact ROM, core, and BIOS/system sync prompts** (with backups) whenever True Netplay detects a missing or mismatched file.
+- **Only want live video streaming? — [VEmu MP Video Streaming](https://github.com/AlexUnknown37/VotV-VEmu-MP-Video-Streaming) (standalone):** if you only want live H.264/Opus console streaming and P2–P4 play without local True Netplay execution, use the standalone **VEmu MP Video Streaming** mod instead. **VotV True Netplay already includes VEmu video streaming** — do not install both together (if both are installed by mistake, VEmu MP Video Streaming automatically stands down and True Netplay displays a reminder in F8). Players using either mod cross-play cleanly on the same console.
 
 ## You need
 
 - Voices of the Void **0.9.0n**, running in **DirectX 11**.
 - **Multivoid** b292 (b208 also works) with **unreal-shimloader**.
 - **VEmu 1.1.1** (needs ReFusion; in VEmu's settings set **RHI Mode** to 0 / D3D11).
-- **Optional (recommended):** **VotV Folder Sync 0.6.0+** for automatic Custom asset sync and one-click exact ROM/core/BIOS sync prompts in F8.
+- **Recommended:** **[VotV Folder Sync](https://github.com/AlexUnknown37/VotV-MP-Custom-Folder-Sync) 0.6.0+** for automatic Custom asset sync and one-click exact ROM/core/BIOS sync prompts in F8.
 
 ## Install
 
