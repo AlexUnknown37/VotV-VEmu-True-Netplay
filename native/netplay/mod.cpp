@@ -39,7 +39,7 @@ constexpr char coreName[] = "bsnes2014_balanced_libretro.dll"; // the name the w
 
 const netplay_api::Host* sync = nullptr; // Folder Sync's part, set once by netplay_connect
 struct Offer {
-    std::string rom, core; uint64_t size = 0; std::string coreFile;
+    std::string rom, core; uint64_t size = 0; std::string coreFile, bios, romName;
     bool operator==(const Offer&) const = default;
     explicit operator bool() const { return !rom.empty(); }
 };
@@ -117,16 +117,96 @@ std::string Info(const fs::path& core) {
     }
     return {};
 }
-std::string InfoValue(const std::string& info, const std::string& key) { // key = "value"
+std::string InfoRaw(const std::string& info, const std::string& key) { // key = "value" (or unquoted int)
     for (size_t at = 0; at < info.size();) {
         const size_t end = std::min(info.find('\n', at), info.size());
-        const std::string line = info.substr(at, end - at);
+        std::string line = info.substr(at, end - at);
         at = end + 1;
-        if (!line.starts_with(key) || line.find_first_not_of(" \t", key.size()) == std::string::npos || line[line.find_first_not_of(" \t", key.size())] != '=') continue;
-        const size_t open = line.find('"'), close = line.rfind('"');
-        return open != std::string::npos && close > open ? Lower(line.substr(open + 1, close - open - 1)) : std::string();
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
+        if (!line.starts_with(key)) continue;
+        const size_t eq = line.find_first_not_of(" \t", key.size());
+        if (eq == std::string::npos || line[eq] != '=') continue;
+        const size_t val = line.find_first_not_of(" \t", eq + 1);
+        if (val == std::string::npos) return {};
+        if (line[val] == '"') {
+            const size_t close = line.rfind('"');
+            return close > val ? line.substr(val + 1, close - val - 1) : std::string();
+        }
+        return line.substr(val);
     }
     return {};
+}
+std::string InfoValue(const std::string& info, const std::string& key) { return Lower(InfoRaw(info, key)); }
+bool Hex64(const std::string& s) { return s.size() == 64 && s.find_first_not_of("0123456789abcdef") == std::string::npos; }
+bool SafeRelPath(const std::string& rel) {
+    if (rel.empty() || rel.size() > 128 || rel.front() == '/' || rel.back() == '/' || rel.find('\\') != std::string::npos) return false;
+    size_t start = 0;
+    do {
+        const size_t end = rel.find('/', start);
+        const auto part = rel.substr(start, end == std::string::npos ? end : end - start);
+        if (part.empty() || part == "." || part == ".." || part.back() == '.' || part.back() == ' ') return false;
+        if (part.find_first_of("<>:\"|?*\\") != std::string::npos) return false;
+        for (unsigned char c : part) if (c < 32) return false;
+        if (end == std::string::npos) break;
+        start = end + 1;
+    } while (true);
+    return true;
+}
+std::vector<std::string> FirmwarePaths(const std::string& info) {
+    std::vector<std::string> out;
+    const std::string countText = InfoRaw(info, "firmware_count");
+    int count = 0;
+    try { count = countText.empty() ? 0 : std::clamp(std::stoi(countText), 0, 64); } catch (...) { count = 0; }
+    for (int i = 0; i < count; ++i) {
+        std::string rel = InfoRaw(info, "firmware" + std::to_string(i) + "_path");
+        std::replace(rel.begin(), rel.end(), '\\', '/');
+        if (!SafeRelPath(rel)) continue;
+        const std::string low = Lower(rel);
+        if (std::any_of(out.begin(), out.end(), [&](const std::string& s) { return Lower(s) == low; })) continue;
+        out.push_back(std::move(rel));
+    }
+    return out;
+}
+std::string BiosList(const fs::path& realCore) {
+    const auto paths = FirmwarePaths(Info(realCore));
+    if (paths.empty()) return {};
+    const fs::path sysRoot = Emulation() / "system";
+    std::string packed;
+    int pinned = 0;
+    for (const auto& rel : paths) {
+        const fs::path file = sysRoot / Path(rel);
+        std::error_code ec;
+        if (!fs::is_regular_file(file, ec) || ec) continue;
+        const auto sz = fs::file_size(file, ec);
+        if (ec || sz == 0 || sz > 32ull * 1024 * 1024) continue;
+        try {
+            const std::string h = Hash(file);
+            if (!Hex64(h)) continue;
+            const std::string entry = rel + "=" + h;
+            if (!packed.empty() && packed.size() + 1 + entry.size() >= sizeof(netplay_api::Offer::bios)) {
+                Log("netplay: firmware list full; skipping " + rel);
+                break;
+            }
+            if (!packed.empty()) packed += '\n';
+            packed += entry;
+            ++pinned;
+        } catch (...) {}
+    }
+    if (pinned) Log("netplay: pinned " + std::to_string(pinned) + " BIOS/system file(s) for " + Utf8(realCore.filename()));
+    return packed;
+}
+std::vector<std::pair<std::string, std::string>> ParseBios(const std::string& text) {
+    std::vector<std::pair<std::string, std::string>> out;
+    for (size_t at = 0; at < text.size() && out.size() < 32;) {
+        const size_t end = std::min(text.find('\n', at), text.size());
+        const auto line = text.substr(at, end - at);
+        at = end + 1;
+        const size_t eq = line.rfind('=');
+        if (eq == std::string::npos) continue;
+        const std::string rel = line.substr(0, eq), h = line.substr(eq + 1);
+        if (SafeRelPath(rel) && Hex64(h)) out.emplace_back(rel, h);
+    }
+    return out;
 }
 // Why my console's core cannot run a netplay game, or empty. A core without a description is tried: the
 // once-a-second comparisons send everyone back to the video if it does not play the same on every PC.
@@ -196,10 +276,14 @@ void Stop(const char* why) { // never with the emulator's lock held: this waits 
     runner.Stop();
     guest.reset(); phase = Idle; playing = -1; showing.store(false);
     if (guestBlock) guestBlock->epoch.store(0);
-    if (!why) { Say(guestLine, {}); return; }
+    if (!why) {
+        if (sync && sync->clearNeeds) sync->clearNeeds();
+        Say(guestLine, {});
+        return;
+    }
     gaveUp = playOffer;
     Log(std::string("netplay: back to the video way: ") + why);
-    Say(guestLine, std::string("True netplay did not work here (") + why + "). You play through the video; leave the seat and take it again to retry.");
+    Say(guestLine, std::string("True netplay did not work here (") + why + "). You play through the video; sync the exact files in F8 (or leave and retake the seat) to retry.");
 }
 void Start(int from, const Offer& wanted) {
     playing = from; playOffer = wanted;
@@ -210,27 +294,106 @@ void Start(int from, const Offer& wanted) {
         const fs::path root = Emulation(), core = root / "cores" / Path(wanted.coreFile);
         std::error_code failed;
         if (!guestBlock || wrapperFile.empty() || !fs::is_regular_file(wrapperFile, failed)) throw std::runtime_error("the netplay core file is missing from the mod's folder");
-        if (!fs::is_regular_file(core, failed)) throw std::runtime_error("this PC has no " + wanted.coreFile + " in VEmu's cores folder");
         guestBlock->role.store(::netplay::Guest); guestBlock->epoch.store(0); guestBlock->stateAsk.store(0);
         guestBlock->head.store(0); guestBlock->frame.store(0); guestBlock->checked.store(0);
         SetCore(guestBlock, core);
+        const bool force = sync && sync->ignoreChecks && sync->ignoreChecks();
+        auto matchedRom = std::make_shared<fs::path>();
         Runner::Setup setup;
-        setup.wrapper = wrapperFile.wstring(); setup.block = name; setup.system = Utf8(root / "system");
-        setup.rom = [root, core, wanted](std::string& path, std::string& error, const std::string& extensions) -> std::vector<uint8_t> {
-            try { // the same core build and the same game file as the owner's, or the two games part ways at once
-                if (Hash(core) != wanted.core) { error = "this PC's " + wanted.coreFile + " is another build than the owner's"; return {}; }
-                for (const auto& entry : fs::recursive_directory_iterator(root / "roms", fs::directory_options::skip_permission_denied)) {
-                    std::error_code skip;
-                    if (!entry.is_regular_file(skip) || entry.file_size(skip) != wanted.size) continue;
-                    try { if (Hash(entry.path()) != wanted.rom) continue; } catch (const std::exception&) { continue; } // a link or a locked file: not the game
-                    std::string inner;
-                    auto bytes = RomBytes(entry.path(), error, extensions, &inner);
-                    path = Utf8(entry.path().parent_path() / Path(inner)); // the game's own name: some cores go by its ending
-                    return bytes;
+        setup.wrapper = wrapperFile.wstring(); setup.block = name;
+        setup.isolateSystem = !force;
+        setup.system = Utf8(root / "system");
+        setup.prepare = [from, root, core, wanted, force, matchedRom](std::vector<std::pair<std::string, std::wstring>>& files, std::string& error) -> bool {
+            try {
+                // Verify exact core, every BIOS/system file the owner has for this core, and exact ROM BEFORE loading
+                // any DLL. Ask Folder Sync to prompt the user for every missing/mismatched file in one pass.
+                // When force (Advanced: ignore file checks) is ticked, core only needs to exist, BIOS checks are
+                // skipped (using the guest's own system folder), and ROM falls back to filename/stem match.
+                std::vector<std::string> missing;
+                std::error_code ec;
+                const bool coreExists = fs::is_regular_file(core, ec) && !ec;
+                bool coreOk = false;
+                if (coreExists) {
+                    if (force) {
+                        coreOk = true;
+                        try {
+                            if (Hash(core) != wanted.core) Log("netplay: force-join ignoring core hash mismatch for " + wanted.coreFile);
+                        } catch (const std::exception&) {}
+                    } else {
+                        try { coreOk = Hash(core) == wanted.core; } catch (const std::exception&) {}
+                    }
                 }
-                error = "this PC does not have the same game file";
-            } catch (const std::exception& ex) { error = ex.what(); }
-            return {};
+                if (!coreOk) {
+                    missing.push_back("core " + wanted.coreFile);
+                    if (sync && sync->needSync) sync->needSync(from, "core", ("Cores/" + wanted.coreFile).c_str(), wanted.core.c_str(), 0);
+                }
+                if (force) {
+                    if (!wanted.bios.empty()) Log("netplay: force-join skipping BIOS/system checks (using local VEmu/system)");
+                } else {
+                    for (const auto& [rel, wantHash] : ParseBios(wanted.bios)) {
+                        const fs::path file = root / "system" / Path(rel);
+                        bool ok = false;
+                        if (fs::is_regular_file(file, ec) && !ec) {
+                            try { ok = Hash(file) == wantHash; } catch (const std::exception&) {}
+                        }
+                        if (!ok) {
+                            missing.push_back("BIOS " + rel);
+                            if (sync && sync->needSync) sync->needSync(from, "bios", ("System/" + rel).c_str(), wantHash.c_str(), 0);
+                        } else files.emplace_back(rel, file.wstring());
+                    }
+                }
+                bool romOk = false;
+                fs::path nameMatch, stemMatch;
+                const std::string wantName = Lower(wanted.romName);
+                const std::string wantStem = wantName.empty() ? std::string() : Lower(Utf8(Path(wanted.romName).stem()));
+                if (fs::is_directory(root / "roms", ec) && !ec) {
+                    for (fs::recursive_directory_iterator it(root / "roms", fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
+                        std::error_code skip;
+                        if (!it->is_regular_file(skip) || skip) continue;
+                        const auto sz = it->file_size(skip);
+                        if (skip) continue;
+                        if (sz == wanted.size) {
+                            try {
+                                if (Hash(it->path()) == wanted.rom) { *matchedRom = it->path(); romOk = true; break; }
+                            } catch (const std::exception&) {}
+                        }
+                        if (force && !wantName.empty()) {
+                            const std::string fn = Lower(Utf8(it->path().filename()));
+                            if (nameMatch.empty() && fn == wantName) nameMatch = it->path();
+                            else if (stemMatch.empty() && !wantStem.empty() && Lower(Utf8(it->path().stem())) == wantStem) stemMatch = it->path();
+                        }
+                    }
+                }
+                if (!romOk && force) {
+                    const fs::path pick = !nameMatch.empty() ? nameMatch : stemMatch;
+                    if (!pick.empty()) {
+                        *matchedRom = pick;
+                        romOk = true;
+                        Log("netplay: force-join using ROM with different hash by name: " + Utf8(pick.filename()));
+                    }
+                }
+                if (!romOk) {
+                    missing.push_back(force && !wanted.romName.empty() ? "game file (" + wanted.romName + ")" : "game file");
+                    if (sync && sync->needSync) sync->needSync(from, "rom", "", wanted.rom.c_str(), wanted.size);
+                }
+                if (!missing.empty()) {
+                    std::string list;
+                    for (size_t i = 0; i < missing.size(); ++i) { if (i) list += ", "; list += missing[i]; }
+                    error = "need exact " + list + "; open F8 to sync";
+                    return false;
+                }
+                if (sync && sync->clearNeeds) sync->clearNeeds();
+                return true;
+            } catch (const std::exception& ex) { error = ex.what(); return false; }
+        };
+        setup.rom = [matchedRom](std::string& path, std::string& error, const std::string& extensions) -> std::vector<uint8_t> {
+            try {
+                if (matchedRom->empty()) { error = "this PC does not have the same game file"; return {}; }
+                std::string inner;
+                auto bytes = RomBytes(*matchedRom, error, extensions, &inner);
+                path = Utf8(matchedRom->parent_path() / Path(inner)); // the game's own name: some cores go by its ending
+                return bytes;
+            } catch (const std::exception& ex) { error = ex.what(); return {}; }
         };
         // Before the owner's state is in, the wrapper shows black: the TV keeps the video's last picture instead.
         setup.picture = [from](const uint8_t* bgra) { if (showing.load()) sync->show(from, bgra, Runner::Width, Runner::Height); };
@@ -267,8 +430,10 @@ void Console(const std::string& rom, const std::string& core) {
     if (wrapped) askedAt = {};      // the reload worked: another game started next is asked for at once, not mid-play
     if (wrapped && ownerBlock) try {
         offer.rom = Hash(Path(rom)); offer.size = fs::file_size(Path(rom));
+        offer.romName = Utf8(Path(rom).filename());
         const fs::path real(std::wstring(ownerBlock->realCore, wcsnlen(ownerBlock->realCore, 512)));
         offer.core = Hash(real); offer.coreFile = Utf8(real.filename());
+        offer.bios = BiosList(real);
         Log("netplay: my console runs through the netplay core");
     } catch (const std::exception& ex) { offer = {}; Log(std::string("netplay: cannot read my game's files: ") + ex.what()); }
 }
@@ -291,7 +456,12 @@ void Guest(int slot, bool on) {
 void Reset() { for (int slot = 0; slot < 4; ++slot) Guest(slot, false); }
 
 void Play(int from, const Offer& wanted) {
-    if (from < 0 || !wanted) { gaveUp = {}; Stop(nullptr); return; }
+    if (from < 0 || !wanted) {
+        if (gaveUp && sync && sync->clearNeeds) sync->clearNeeds();
+        gaveUp = {};
+        Stop(nullptr);
+        return;
+    }
     if (wanted == gaveUp) return;
     if (phase != Idle && (from != playing || !(wanted == playOffer))) Stop(nullptr);
     if (phase == Idle) Start(from, wanted);
@@ -411,7 +581,9 @@ template <class Call> auto Safe(const char* what, Call&& call) -> decltype(call(
 Offer Read(const netplay_api::Offer* from) {
     if (!from) return {};
     return {std::string(from->rom, strnlen(from->rom, 64)), std::string(from->core, strnlen(from->core, 64)), from->size,
-            std::string(from->coreFile, strnlen(from->coreFile, 64))};
+            std::string(from->coreFile, strnlen(from->coreFile, 64)),
+            std::string(from->bios, strnlen(from->bios, sizeof(from->bios) - 1)),
+            std::string(from->romName, strnlen(from->romName, sizeof(from->romName) - 1))};
 }
 std::string Text(const char* text) { return text ? text : ""; }
 
@@ -426,6 +598,8 @@ extern "C" __declspec(dllexport) int netplay_connect(int version, const netplay_
                 if (!now || !out) return false;
                 strncpy_s(out->rom, now.rom.c_str(), _TRUNCATE); strncpy_s(out->core, now.core.c_str(), _TRUNCATE); out->size = now.size;
                 strncpy_s(out->coreFile, now.coreFile.c_str(), _TRUNCATE);
+                strncpy_s(out->bios, now.bios.c_str(), _TRUNCATE);
+                strncpy_s(out->romName, now.romName.c_str(), _TRUNCATE);
                 return true;
             });
         },
@@ -447,6 +621,7 @@ extern "C" __declspec(dllexport) int netplay_connect(int version, const netplay_
                 return size;
             });
         },
+        [] { Safe("retrying after sync", [] { gaveUp = {}; }); },
     };
     return netplay_api::Version;
 }

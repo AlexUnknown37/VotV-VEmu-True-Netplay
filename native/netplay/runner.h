@@ -11,10 +11,12 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace netplay {
@@ -23,8 +25,12 @@ public:
     static constexpr int Width = 512, Height = 448; // every picture is scaled to this, so the TV's texture never changes size
     struct Setup {
         std::wstring wrapper, block; // our wrapper core's file; the name of the shared block (role Guest)
-        std::string system;          // the core's system folder (chip files), UTF-8
-        // All four are called on the runner's thread.
+        std::string system;          // the core's system folder (chip files), UTF-8 (when isolateSystem is false)
+        bool isolateSystem = false;  // true: stage ONLY systemFiles into an empty temp dir so extra guest BIOS files cannot desync
+        std::vector<std::pair<std::string, std::wstring>> systemFiles; // { relPathUtf8, sourceAbsPathWide }
+        // All callbacks run on the runner's thread.
+        // Optional pre-load check (runs before loading any DLL): verifies exact core/BIOS/ROM and fills systemFiles.
+        std::function<bool(std::vector<std::pair<std::string, std::wstring>>& files, std::string& error)> prepare;
         // the game's bytes and its file name; the core's own file endings ("nes|fds") to find it inside a ZIP
         std::function<std::vector<uint8_t>(std::string& path, std::string& error, const std::string& extensions)> rom;
         std::function<void(const uint8_t* bgra)> picture;                               // Width x Height, alpha 255
@@ -55,6 +61,7 @@ private:
     std::atomic<State> state{Idle};
     mutable std::mutex mutex;
     std::string error;
+    std::string systemDir; // active system/save directory passed to the core
     std::vector<uint8_t> frame;
     std::vector<int16_t> samples; // from a core that hands its sound over one sample at a time
     retro_pixel_format format = RETRO_PIXEL_FORMAT_0RGB1555;
@@ -71,7 +78,7 @@ private:
             return true;
         }
         case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
-        case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY: *static_cast<const char**>(data) = active->setup.system.c_str(); return true;
+        case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY: *static_cast<const char**>(data) = active->systemDir.c_str(); return true;
         case RETRO_ENVIRONMENT_GET_VARIABLE: static_cast<retro_variable*>(data)->value = nullptr; return false;
         case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE: *static_cast<bool*>(data) = false; return true;
         case RETRO_ENVIRONMENT_GET_CAN_DUPE: *static_cast<bool*>(data) = true; return true;
@@ -138,10 +145,48 @@ private:
         char out[2048]{};
         return WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, out, sizeof out, nullptr, nullptr) ? out : "";
     }
+    static std::wstring StageSystem(const std::vector<std::pair<std::string, std::wstring>>& files, std::string& err) {
+        wchar_t base[MAX_PATH + 1]{};
+        if (!GetTempPathW(MAX_PATH + 1, base)) { err = "temporary folder unavailable"; return {}; }
+        const std::filesystem::path dir = std::filesystem::path(base) / (L"votv-true-netplay-" + std::to_wstring(GetCurrentProcessId()) + L"-sys");
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+        ec.clear();
+        std::filesystem::create_directories(dir, ec);
+        if (ec) { err = "cannot create isolated system folder"; return {}; }
+        for (const auto& [rel, src] : files) {
+            if (rel.empty() || rel.find("..") != std::string::npos || rel.find(':') != std::string::npos || rel[0] == '/' || rel[0] == '\\') {
+                err = "invalid firmware path"; std::filesystem::remove_all(dir, ec); return {};
+            }
+            const std::filesystem::path dst = dir / std::filesystem::path(std::u8string(rel.begin(), rel.end()));
+            std::filesystem::create_directories(dst.parent_path(), ec);
+            if (ec || !std::filesystem::copy_file(src, dst, std::filesystem::copy_options::overwrite_existing, ec)) {
+                err = "cannot stage BIOS/system file " + rel;
+                std::filesystem::remove_all(dir, ec);
+                return {};
+            }
+        }
+        return dir.wstring();
+    }
 
     void Work() {
         active = this;
         format = RETRO_PIXEL_FORMAT_0RGB1555;
+        std::wstring isolatedSys;
+        if (setup.prepare) {
+            std::string why;
+            if (!setup.prepare(setup.systemFiles, why)) {
+                Fail(why.empty() ? "required exact files are missing or mismatched" : why);
+                if (setup.ended) setup.ended();
+                return;
+            }
+        }
+        if (setup.isolateSystem) {
+            std::string why;
+            isolatedSys = StageSystem(setup.systemFiles, why);
+            if (isolatedSys.empty()) { Fail(why); if (setup.ended) setup.ended(); return; }
+            systemDir = Utf8(isolatedSys);
+        } else systemDir = setup.system;
         HMODULE dll = LoadLibraryExW(setup.wrapper.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
         const auto useBlock = dll ? Symbol<void (*)(const wchar_t*)>(dll, "netplay_use_block") : nullptr;
         const auto run = dll ? Symbol<void (*)()>(dll, "retro_run") : nullptr;
@@ -196,6 +241,7 @@ private:
             deinit();
         }
         if (!temp.empty()) { DeleteFileW(temp.c_str()); RemoveDirectoryW(temp.substr(0, temp.find_last_of(L'\\')).c_str()); }
+        if (!isolatedSys.empty()) { std::error_code ec; std::filesystem::remove_all(isolatedSys, ec); }
         if (setup.ended) setup.ended();
         if (dll) FreeLibrary(dll);
         active = nullptr;

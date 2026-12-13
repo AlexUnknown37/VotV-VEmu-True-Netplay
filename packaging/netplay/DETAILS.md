@@ -21,11 +21,11 @@ Other cores are tried: if the two games ever differ three times, everyone goes b
 
 ## What you need
 
-- **VotV Folder Sync 0.5.0 test 3** (or test 2), installed and working. If the two mods' interface versions do not match, Folder Sync writes "update both mods" to its log and plays through the video.
+- **VotV Folder Sync 0.5.0 test 4**, installed and working. Both mods must come from the same release (interface version 3): if one is older, Folder Sync writes "update both mods" to its log and plays through the video.
 - **VEmu 1.1.1** with the core for the game's system. VEmu 0.9.9 worked with earlier builds and was not tested again.
 - **The same core file** on both PCs: the same build, in VEmu's `cores` folder under the same name. Get it from the same place (the libretro buildbot, or let Folder Sync's Emulation option copy the host's). A different build is refused and that player stays on the video.
 - **The same game file** on both PCs. Folder Sync's ROM offer can send it.
-- **The same BIOS files**, for a system whose core reads one (not tested).
+- **The same BIOS / system files** the owner has for that core (listed in the core's `.info` file). True Netplay pins their hashes in the offer, isolates the guest's `system` folder so extra guest BIOS files cannot cause desyncs, and asks Folder Sync to prompt you in F8 if any exact file is missing or differs. Advanced users can bypass these checks with **Force join: ignore file checks** in F8.
 - Only the players who want true netplay need this mod. A player without it watches and plays through the video as before, also in a game whose owner has it.
 
 ## How it is used

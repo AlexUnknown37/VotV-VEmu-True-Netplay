@@ -1,5 +1,14 @@
 # Changes
 
+## 0.1.0 — test 3
+
+- **Exact BIOS/firmware verification, isolated guest `system` directory, and "ask to sync" prompts (interface version 3 — update Folder Sync to 0.5.0 test 4 together):**
+  - The console owner reads `firmware*_path` from the core's `.info` file, SHA-256 hashes every firmware/BIOS file present in `VEmu\system`, and pins them in the netplay offer.
+  - Before loading any core DLL on the guest, True Netplay verifies exact core, BIOS/system files and ROM in one pass, and asks Folder Sync to prompt the user in F8 for every missing or mismatched file (auto-retrying once synced).
+  - The guest's runner stages **only** the owner's exact matched firmware files into a fresh empty temp `system` folder (deleted on exit), so stray extra BIOS files on the guest (for example an optional `gba_bios.bin` the owner does not have) can no longer cause desyncs.
+  - **Force join: ignore file checks (Advanced User):** optional F8 toggle skips core/BIOS/ROM hash checks, uses the guest's local `VEmu\system` folder, and matches the ROM by filename or stem when the hash differs.
+  - Verified with 11/11 `netplay-test connect` checks and a live two-game lab run under interface version 3 (74/74 state checks equal, 0 repairs).
+
 ## 0.1.0 — test 2
 
 - **Verified with SmartTV+ (`Moddy-SmartTV_Beta` 1.1.0).** Tested alongside Folder Sync 0.5.0 test 3, VEmu 1.1.1 and ReFusion 1.0.1 in the two-game lab: 17 of 17 checks passed (80 once-a-second comparisons equal, 0 repairs, 0 sound gaps, guest buttons and stick delivered in both true netplay and video fallback). No protocol or binary changes from test 1; compatible with Folder Sync 0.5.0 test 2 and test 3.

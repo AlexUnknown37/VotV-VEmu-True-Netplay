@@ -496,7 +496,8 @@ int Connect(int argc, wchar_t** argv) {
     const HMODULE dll = LoadLibraryExW(argv[2], nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     const auto connect = dll ? reinterpret_cast<netplay_api::Connect>(GetProcAddress(dll, "netplay_connect")) : nullptr;
     if (!connect) { std::printf("FAIL  cannot load the DLL or find netplay_connect (%lu)\n", GetLastError()); return 1; }
-    static bool wanted = false; static int told = 0;
+    static bool wanted = false, ignore = false; static int told = 0; static int cleared = 0;
+    static std::vector<std::string> needs;
     static std::wstring emulation = L"C:\\nowhere\\VEmu";
     static const netplay_api::Host host{
         [](const char* text) { std::printf("  log: %s\n", text); },
@@ -511,6 +512,11 @@ int Connect(int argc, wchar_t** argv) {
         [](int* waiting, int* gaps) { *waiting = *gaps = 0; },
         [](int, const uint8_t*, size_t) { return false; },
         [](const uint8_t*, size_t) { return false; },
+        [](int owner, const char* kind, const char* path, const char* hash, uint64_t) {
+            needs.push_back(std::to_string(owner) + "|" + (kind ? kind : "") + "|" + (path ? path : "") + "|" + (hash ? hash : ""));
+        },
+        [] { ++cleared; },
+        [] { return ignore; },
     };
     int failed = 0;
     const auto check = [&](bool pass, const char* what) { std::printf("%s  %s\n", pass ? "PASS" : "FAIL", what); failed += !pass; };
@@ -537,6 +543,40 @@ int Connect(int argc, wchar_t** argv) {
     mod.console("C:\\nowhere\\game.z64", core); mod.tick();
     mod.line(true, full, sizeof full);
     check(!mod.mine(&offer) && told == 0 && std::string(full).find("graphics card") != std::string::npos, "a core that draws with the graphics card is shared as video");
+    // Missing exact core, BIOS/system file, and ROM must all be reported to Folder Sync for explicit sync prompting.
+    needs.clear(); cleared = 0;
+    netplay_api::Offer req{};
+    const std::string hRom(64, 'a'), hCore(64, 'b'), hBios(64, 'c');
+    strncpy_s(req.rom, hRom.c_str(), _TRUNCATE); strncpy_s(req.core, hCore.c_str(), _TRUNCATE);
+    req.size = 12345; strncpy_s(req.coreFile, "mgba_libretro.dll", _TRUNCATE);
+    strncpy_s(req.bios, ("gba_bios.bin=" + hBios).c_str(), _TRUNCATE);
+    mod.play(0, &req);
+    for (int i = 0; i < 40 && needs.size() < 3; ++i) { Sleep(25); mod.tick(); }
+    mod.tick();
+    const bool hasCoreNeed = std::any_of(needs.begin(), needs.end(), [&](const std::string& s) { return s == "0|core|Cores/mgba_libretro.dll|" + hCore; });
+    const bool hasBiosNeed = std::any_of(needs.begin(), needs.end(), [&](const std::string& s) { return s == "0|bios|System/gba_bios.bin|" + hBios; });
+    const bool hasRomNeed = std::any_of(needs.begin(), needs.end(), [&](const std::string& s) { return s == "0|rom||" + hRom; });
+    check(hasCoreNeed && hasBiosNeed && hasRomNeed && !mod.live(), "missing core, BIOS and ROM all ask Folder Sync for exact sync and stay on video");
+    needs.clear();
+    mod.retry();
+    mod.play(0, &req);
+    for (int i = 0; i < 40 && needs.size() < 3; ++i) { Sleep(25); mod.tick(); }
+    mod.tick();
+    check(needs.size() >= 3, "retry clears gaveUp and re-checks exact files");
+    mod.play(-1, nullptr);
+    check(cleared > 0, "leaving the seat clears pending sync prompts");
+    // Force join (ignore file checks): accepts a core with a different hash, skips missing BIOS, and matches ROM by stem.
+    std::filesystem::create_directories(emulation + L"\\roms\\gba");
+    std::ofstream(emulation + L"\\cores\\mgba_libretro.dll", std::ios::binary) << "not a real dll, wrong hash";
+    std::ofstream(emulation + L"\\roms\\gba\\MyGame.gba", std::ios::binary) << "different rom bytes";
+    strncpy_s(req.romName, "MyGame.zip", _TRUNCATE);
+    needs.clear(); ignore = true;
+    mod.play(0, &req);
+    for (int i = 0; i < 40; ++i) { Sleep(25); mod.tick(); mod.line(false, full, sizeof full); if (std::string(full).find("did not work") != std::string::npos) break; }
+    // Passes prepare (zero sync prompts!) and only fails later when LoadLibrary tries to load our dummy core file.
+    check(needs.empty() && std::string(full).find("need exact") == std::string::npos, "force join ignores core/BIOS/ROM hash mismatches and matches ROM by stem");
+    ignore = false;
+    mod.play(-1, nullptr);
     std::error_code gone;
     std::filesystem::remove_all(emulation, gone);
     return failed != 0;

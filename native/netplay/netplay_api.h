@@ -7,11 +7,13 @@
 #include <cstdint>
 
 namespace netplay_api {
-constexpr int Version = 2;                         // both mods must be built for the same one
+constexpr int Version = 3;                         // both mods must be built for the same one
 constexpr wchar_t ModFile[] = L"true-netplay.dll"; // in <the netplay mod's folder>\netplay, beside the wrapper core
 // What a guest must have to run the owner's game itself: the game file and the core by SHA-256 (hex text), the
-// game file's size, and the core's file name in VEmu's cores folder ("fceumm_libretro.dll"). An empty rom: no offer.
-struct Offer { char rom[65], core[65]; uint64_t size; char coreFile[65]; };
+// game file's size, the core's file name in VEmu's cores folder ("fceumm_libretro.dll"), any firmware/BIOS files
+// present on the owner for this core ("relPath=sha256\n..."), and the owner's bare ROM filename (for advanced
+// force-join fallback). An empty rom: no offer.
+struct Offer { char rom[65], core[65]; uint64_t size; char coreFile[65]; char bios[2048]; char romName[128]; };
 
 struct Host { // Folder Sync's part. Any thread unless said; none of them throws.
     void (*log)(const char* text);
@@ -26,6 +28,10 @@ struct Host { // Folder Sync's part. Any thread unless said; none of them throws
     void (*soundStats)(int* waitingMs, int* gaps);
     bool (*toGuest)(int slot, const uint8_t* message, size_t size);      // inside Mod::tick only
     bool (*toOwner)(const uint8_t* message, size_t size);                // inside Mod::tick only
+    // Ask Folder Sync to prompt the user to sync an exact file ("core", "bios", or "rom") from `owner`.
+    void (*needSync)(int owner, const char* kind, const char* pathHint, const char* hash, uint64_t size);
+    void (*clearNeeds)(); // no longer waiting on exact files (left seat, started, or session ended)
+    bool (*ignoreChecks)(); // Advanced User toggle: skip core/BIOS/ROM hash checks and match ROM by name if needed
 };
 struct Mod { // the netplay mod's part. Folder Sync's network thread only, but for showing and line; none throws.
     void (*console)(const char* rom, const char* core); // what my console runs now (empty: nothing)
@@ -40,6 +46,7 @@ struct Mod { // the netplay mod's part. Folder Sync's network thread only, but f
     void (*fromOwner)(const uint8_t* message, size_t size);
     void (*tick)();
     size_t (*line)(bool mine, char* out, size_t count); // any thread: a status line for the F8 menu, cut to fit
+    void (*retry)();                                    // exact files were synced: try starting again
 };
 // The DLL's one export, "netplay_connect". It returns its own Version and fills `mod` only when that equals
 // `version`. `host` must stay valid for the rest of the process.
